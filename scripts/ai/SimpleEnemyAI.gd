@@ -52,6 +52,7 @@ const UNIVERSITY_SCENE := preload("res://scenes/buildings/University.tscn")
 const SIEGE_WORKSHOP_SCENE := preload("res://scenes/buildings/SiegeWorkshop.tscn")
 const TOWER_SCENE := preload("res://scenes/buildings/WatchTower.tscn")
 const WALL_SCENE := preload("res://scenes/buildings/WallSegment.tscn")
+const GATE_SCENE := preload("res://scenes/buildings/Gate.tscn")
 const MILL_SCENE := preload("res://scenes/buildings/Mill.tscn")
 const FARM_SCENE := preload("res://scenes/buildings/Farm.tscn")
 const VILLAGER_SCENE := preload("res://scenes/units/Villager.tscn")
@@ -104,6 +105,8 @@ var _foundation_born_at: Dictionary = {}
 var _smoke_max_unfinished_fortifications: int = 0
 ## Frozen chebyshev radius for the perimeter wall ring (set on first plan).
 var _cached_wall_ring_radius: int = 0
+## Cached perimeter gate plan (anchor / orientation / tiles) after first resolve.
+var _cached_gate_plan: Dictionary = {}
 
 
 func _ready() -> void:
@@ -164,6 +167,7 @@ func configure_sim(sim_seed: int, jitter: float, strat: String = BalanceSim.STRA
 	_foundation_born_at.clear()
 	_smoke_max_unfinished_fortifications = 0
 	_cached_wall_ring_radius = 0
+	_cached_gate_plan.clear()
 	print("[AI] team=%d strategy=%s" % [team, strategy])
 
 
@@ -197,6 +201,7 @@ func configure_standard(sim_seed: int, jitter: float = 1.0) -> void:
 	_foundation_born_at.clear()
 	_smoke_max_unfinished_fortifications = 0
 	_cached_wall_ring_radius = 0
+	_cached_gate_plan.clear()
 	print("[AI] team=%d standard seed=%d" % [team, sim_seed])
 
 
@@ -623,7 +628,7 @@ func _try_place_next_building() -> void:
 			return
 
 
-## Standard: stone walls at TC (spend starting stone; no gather until need exceeds stockpile).
+## Standard: perimeter stone walls + west palisade closed by 1 gate (TC→enemy axis).
 func _try_place_stone_defenses() -> void:
 	if BalanceSim.active or age < 2 or _units_parent == null:
 		return
@@ -636,32 +641,47 @@ func _try_place_stone_defenses() -> void:
 	## After early eco is online so stone spend doesn't fight villager boom.
 	if _count_villagers() < AGE_UP_MIN_VILLS:
 		return
-	var have := _count_own_buildings("stone_wall")
-	if have >= STANDARD_WALL_TARGET or stone < 5:
-		return
+	## Gate first so the west close leaves a pass for own team.
+	_try_place_perimeter_gate()
+	var have_stone := _count_own_buildings("stone_wall")
+	var have_pal := _count_own_buildings("palisade")
 	var room := _fortification_foundation_room()
 	if room <= 0:
 		return
 	var base_tile := WallNav.world_to_tile(base_position)
 	var placed := 0
+	var placed_stone := 0
+	var placed_pal := 0
 	var headless := DisplayServer.get_name() == "headless"
 	var place_budget := mini(WALLS_PER_THINK, room)
 	for t in _tc_wall_tiles(base_tile):
-		if placed >= place_budget or have >= STANDARD_WALL_TARGET or stone < 5:
+		if placed >= place_budget:
 			break
-		if _own_wall_on_tile(t):
+		if _own_wall_on_tile(t) or _tile_has_own_gate(t):
 			continue
 		## Skip TC footprint (≈2×2 tiles around hall).
 		if absi(t.x - base_tile.x) <= 1 and absi(t.y - base_tile.y) <= 1:
 			continue
-		stone -= 5
+		var kind := _fortification_kind_for_tile(base_tile, t)
+		if kind == "stone_wall":
+			if have_stone >= STANDARD_WALL_TARGET or stone < 5:
+				continue
+			stone -= 5
+		else:
+			if wood < 2:
+				continue
+			wood -= 2
 		var seg: WallSegment = WALL_SCENE.instantiate() as WallSegment
-		seg.wall_kind = "stone_wall"
+		seg.wall_kind = kind
 		seg.team = team
 		seg.tile = t
 		seg.position = WallNav.tile_center(t)
-		seg.build_cost = {"stone": 5}
-		seg.placed_cost = {"stone": 5}
+		if kind == "stone_wall":
+			seg.build_cost = {"stone": 5}
+			seg.placed_cost = {"stone": 5}
+		else:
+			seg.build_cost = {"wood": 2}
+			seg.placed_cost = {"wood": 2}
 		## Headless: place unfinished (cap check), note peak, then finish instantly.
 		seg.is_complete = false
 		_units_parent.add_child(seg)
@@ -672,15 +692,158 @@ func _try_place_stone_defenses() -> void:
 			_untrack_foundation(seg)
 		else:
 			## Shorter than player 8s so 2-at-a-time scaffolds finish before the next pair.
-			seg.start_construction(4.0)
+			seg.start_construction(4.0 if kind == "stone_wall" else 3.0)
 			_track_foundation(seg)
 			_note_unfinished_fortification_peak()
-		have += 1
+		if kind == "stone_wall":
+			have_stone += 1
+			placed_stone += 1
+		else:
+			have_pal += 1
+			placed_pal += 1
 		placed += 1
 	if placed > 0:
-		print("[AI] team=%d placing stone_wall x%d near TC (have=%d stone=%d unfinished=%d)" % [
-			team, placed, have, stone, unfinished_fortification_count()
-		])
+		print(
+			"[AI] team=%d placing walls stone=%d palisade=%d (have_stone=%d have_pal=%d stone=%d wood=%d unfinished=%d)"
+			% [
+				team,
+				placed_stone,
+				placed_pal,
+				have_stone,
+				have_pal,
+				stone,
+				wood,
+				unfinished_fortification_count(),
+			]
+		)
+
+
+## One gate on the perimeter facing the enemy TC (closes west with a pass).
+func _try_place_perimeter_gate() -> void:
+	if _count_own_buildings("gate") >= 1:
+		return
+	if stone < 30:
+		return
+	if _fortification_foundation_room() <= 0:
+		return
+	var base_tile := WallNav.world_to_tile(base_position)
+	var plan := _find_placeable_gate_plan(base_tile)
+	if plan.is_empty():
+		return
+	var tiles: Array = plan.get("tiles", [])
+	_cached_gate_plan = plan
+	_remove_own_walls_on_tiles(tiles)
+	stone -= 30
+	var gate: Gate = GATE_SCENE.instantiate() as Gate
+	gate.team = team
+	gate.orientation = str(plan.get("orientation", "v"))
+	gate.anchor_tile = plan.get("anchor", tiles[0]) as Vector2i
+	gate.build_cost = {"stone": 30}
+	gate.placed_cost = {"stone": 30}
+	gate.position = _gate_world_center(plan)
+	gate.is_complete = false
+	_units_parent.add_child(gate)
+	var headless := DisplayServer.get_name() == "headless"
+	if headless:
+		## Instant finish — do not inflate unfinished peak (same pattern as wall tiles).
+		gate._finish_construction()
+	else:
+		gate.start_construction(6.0)
+		_track_foundation(gate)
+		_note_unfinished_fortification_peak()
+	print("[AI] team=%d placing gate ori=%s at %s stone=%d" % [
+		team, gate.orientation, str(gate.anchor_tile), stone
+	])
+
+
+## Gate tiles need land + no resources / solid buildings (walls on site are replaced).
+func _gate_tile_ok(tile: Vector2i) -> bool:
+	if tile.x < 0 or tile.y < 0 or tile.x >= WallNav.MAP_TILES or tile.y >= WallNav.MAP_TILES:
+		return false
+	if WaterNav.blocks_land(tile):
+		return false
+	for n in get_tree().get_nodes_in_group("resources"):
+		if n == null or not is_instance_valid(n) or not (n is ResourceNode):
+			continue
+		var res := n as ResourceNode
+		if res.is_depleted():
+			continue
+		if WallNav.world_to_tile(res.global_position) == tile:
+			return false
+	if _tile_has_own_gate(tile):
+		return false
+	var pos := WallNav.tile_center(tile)
+	var bgroup := "player_buildings" if team == 0 else "enemy_buildings"
+	for n in get_tree().get_nodes_in_group(bgroup):
+		if n == null or not is_instance_valid(n):
+			continue
+		if n is WallSegment or n is Gate:
+			continue
+		if n is Building:
+			var other := n as Building
+			if other.team != team:
+				continue
+			## Reject if tile center falls inside building footprint (+ small pad).
+			var half := other.footprint * 0.5 + Vector2(8, 8)
+			var d := (other.global_position - pos).abs()
+			if d.x <= half.x and d.y <= half.y:
+				return false
+	if _hall != null and is_instance_valid(_hall):
+		var hd := (_hall.global_position - pos).abs()
+		if hd.x <= 60.0 and hd.y <= 60.0:
+			return false
+	return true
+
+
+func _gate_plan_placeable(plan: Dictionary) -> bool:
+	var tiles: Array = plan.get("tiles", [])
+	if tiles.is_empty():
+		return false
+	for t_any in tiles:
+		var t: Vector2i = t_any as Vector2i
+		if not _gate_tile_ok(t) and not _own_wall_on_tile(t):
+			return false
+	return true
+
+
+## Slide gate along the facing wall (R and R+1) until a clear 3-tile run is found.
+func _find_placeable_gate_plan(base_tile: Vector2i) -> Dictionary:
+	if not _cached_gate_plan.is_empty() and _gate_plan_placeable(_cached_gate_plan):
+		return _cached_gate_plan
+	var primary := _perimeter_gate_plan(base_tile)
+	if _gate_plan_placeable(primary):
+		return primary
+	var r := perimeter_ring_radius()
+	var dir := Vector2(-1.0, 0.0)
+	var enemy := _enemy_town_hall()
+	if enemy != null and is_instance_valid(enemy):
+		var delta: Vector2 = enemy.global_position - base_position
+		if delta.length() > 1.0:
+			dir = delta.normalized()
+	var ori := "v" if absf(dir.x) >= absf(dir.y) else "h"
+	for band in [r, r + 1]:
+		var face_anchor := Vector2i.ZERO
+		if ori == "v":
+			var wx: int = base_tile.x + (band if dir.x > 0.0 else -band)
+			face_anchor = Vector2i(wx, base_tile.y - 1)
+		else:
+			var wy: int = base_tile.y + (band if dir.y > 0.0 else -band)
+			face_anchor = Vector2i(base_tile.x - 1, wy)
+		for slide in range(0, mini(band, 6) + 1):
+			for sign in ([0] if slide == 0 else [-1, 1]):
+				var a := face_anchor
+				if ori == "v":
+					a = Vector2i(face_anchor.x, face_anchor.y + sign * slide)
+				else:
+					a = Vector2i(face_anchor.x + sign * slide, face_anchor.y)
+				var tiles: Array[Vector2i] = []
+				for i in range(3):
+					tiles.append(a + (Vector2i(0, i) if ori == "v" else Vector2i(i, 0)))
+				var plan := {"anchor": a, "orientation": ori, "tiles": tiles}
+				if _gate_plan_placeable(plan):
+					return plan
+	print("[AI] team=%d gate plan failed r=%d base=%s" % [team, r, str(base_tile)])
+	return {}
 
 
 ## Chebyshev distance of farthest own eco/military building from TC (ignores walls/towers).
@@ -749,31 +912,147 @@ func _wall_tile_buildable(tile: Vector2i) -> bool:
 	return true
 
 
-## AoE II perimeter ring band at R and R+1 (N/E/S). West side open as ≥1 gate/gap.
+## AoE II perimeter ring band at R and R+1 (full N/E/S/W). Gate corridor tiles skipped.
 func _tc_wall_tiles(base_tile: Vector2i) -> Array[Vector2i]:
 	var out: Array[Vector2i] = []
 	var seen := {}
+	var skip := _gate_wall_skip_keys(base_tile)
 	var r0 := perimeter_ring_radius()
-	## ~5-tile-wide west gap on N/S runs (egress for gatherers + army).
-	var gap_half := 2
 	for r in [r0, r0 + 1]:
 		for i in range(-r, r + 1):
-			var skip_west_ns: bool = i <= (-r + gap_half)
-			var candidates: Array[Vector2i] = []
-			if not skip_west_ns:
-				candidates.append(Vector2i(base_tile.x + i, base_tile.y - r)) ## north
-				candidates.append(Vector2i(base_tile.x + i, base_tile.y + r)) ## south
-			candidates.append(Vector2i(base_tile.x + r, base_tile.y + i)) ## east (full)
-			## Never place west ring — permanent corridor / gap.
+			var candidates: Array[Vector2i] = [
+				Vector2i(base_tile.x + i, base_tile.y - r), ## north
+				Vector2i(base_tile.x + i, base_tile.y + r), ## south
+				Vector2i(base_tile.x + r, base_tile.y + i), ## east
+				Vector2i(base_tile.x - r, base_tile.y + i), ## west (palisade + gate)
+			]
 			for t in candidates:
 				var key := "%d:%d" % [t.x, t.y]
-				if seen.has(key):
+				if seen.has(key) or skip.has(key):
 					continue
 				seen[key] = true
 				if not _wall_tile_buildable(t):
 					continue
 				out.append(t)
 	return out
+
+
+## West face of the ring → palisade; elsewhere stone wall.
+func _fortification_kind_for_tile(base_tile: Vector2i, t: Vector2i) -> String:
+	var r0 := perimeter_ring_radius()
+	if t.x <= base_tile.x - r0:
+		return "palisade"
+	return "stone_wall"
+
+
+## Gate on TC→enemy axis (default west vertical — player TC is west of AI).
+## Does not freeze placement — `_find_placeable_gate_plan` caches the chosen site.
+func _perimeter_gate_plan(base_tile: Vector2i) -> Dictionary:
+	if not _cached_gate_plan.is_empty():
+		return _cached_gate_plan
+	var r := perimeter_ring_radius()
+	var dir := Vector2(-1.0, 0.0)
+	var enemy := _enemy_town_hall()
+	if enemy != null and is_instance_valid(enemy):
+		var delta: Vector2 = enemy.global_position - base_position
+		if delta.length() > 1.0:
+			dir = delta.normalized()
+	var tiles: Array[Vector2i] = []
+	var anchor := Vector2i.ZERO
+	var ori := "v"
+	if absf(dir.x) >= absf(dir.y):
+		ori = "v"
+		var wx := base_tile.x + (r if dir.x > 0.0 else -r)
+		anchor = Vector2i(wx, base_tile.y - 1)
+		for i in range(3):
+			tiles.append(anchor + Vector2i(0, i))
+	else:
+		ori = "h"
+		var wy := base_tile.y + (r if dir.y > 0.0 else -r)
+		anchor = Vector2i(base_tile.x - 1, wy)
+		for i in range(3):
+			tiles.append(anchor + Vector2i(i, 0))
+	return {"anchor": anchor, "orientation": ori, "tiles": tiles}
+
+
+func _gate_world_center(plan: Dictionary) -> Vector2:
+	var tiles: Array = plan.get("tiles", [])
+	if tiles.is_empty():
+		return base_position
+	var acc := Vector2.ZERO
+	for t in tiles:
+		acc += WallNav.tile_center(t as Vector2i)
+	return acc / float(tiles.size())
+
+
+## Gate tiles + 1-tile corridor inside/outside (and double-band pass) — no wall segments.
+func _gate_wall_skip_keys(base_tile: Vector2i) -> Dictionary:
+	var skip := {}
+	var plan := _perimeter_gate_plan(base_tile)
+	var ori := str(plan.get("orientation", "v"))
+	var tiles: Array = plan.get("tiles", [])
+	for t_any in tiles:
+		var t: Vector2i = t_any as Vector2i
+		if ori == "v":
+			for dx in [-1, 0, 1]:
+				var t2 := Vector2i(t.x + dx, t.y)
+				skip["%d:%d" % [t2.x, t2.y]] = true
+		else:
+			for dy in [-1, 0, 1]:
+				var t2 := Vector2i(t.x, t.y + dy)
+				skip["%d:%d" % [t2.x, t2.y]] = true
+	return skip
+
+
+## Corridor tiles (gate + 1 inside + 1 outside) for building AABB clearance.
+func _gate_corridor_clearance_tiles(base_tile: Vector2i) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	var seen := {}
+	var plan := _perimeter_gate_plan(base_tile)
+	var ori := str(plan.get("orientation", "v"))
+	for t_any in plan.get("tiles", []):
+		var t: Vector2i = t_any as Vector2i
+		var extras: Array[Vector2i] = [t]
+		if ori == "v":
+			extras.append(Vector2i(t.x - 1, t.y))
+			extras.append(Vector2i(t.x + 1, t.y))
+		else:
+			extras.append(Vector2i(t.x, t.y - 1))
+			extras.append(Vector2i(t.x, t.y + 1))
+		for t2 in extras:
+			var key := "%d:%d" % [t2.x, t2.y]
+			if seen.has(key):
+				continue
+			seen[key] = true
+			out.append(t2)
+	return out
+
+
+func _tile_has_own_gate(tile: Vector2i) -> bool:
+	for n in get_tree().get_nodes_in_group("gates"):
+		if not (n is Gate):
+			continue
+		var g := n as Gate
+		if g.team != team:
+			continue
+		for t in g.occupied_tiles():
+			if t == tile:
+				return true
+	return false
+
+
+func _remove_own_walls_on_tiles(tiles: Array) -> void:
+	for n in get_tree().get_nodes_in_group("walls"):
+		if not (n is WallSegment):
+			continue
+		var w := n as WallSegment
+		if w.team != team:
+			continue
+		for t_any in tiles:
+			if w.tile == (t_any as Vector2i):
+				_untrack_foundation(w)
+				w.queue_free()
+				break
 
 
 ## Watch towers on the enemy-facing arc of the perimeter (inside ring, ≥1 tile from walls).
@@ -790,18 +1069,22 @@ func _tower_offset_toward_enemy(index: int) -> Vector2:
 		float(WallNav.TILE) * 3.0
 	)
 	var perp := Vector2(-dir.y, dir.x)
-	var lateral := float(WallNav.TILE) * 2.5 if index == 0 else float(WallNav.TILE) * -2.5
+	## Wide lateral so towers leave the gate + 1-tile corridor clear.
+	var lateral := float(WallNav.TILE) * 4.0 if index == 0 else float(WallNav.TILE) * -4.0
 	return dir * r_px + perp * lateral
 
 
 func _own_wall_on_tile(tile: Vector2i) -> bool:
 	for n in get_tree().get_nodes_in_group("walls"):
-		if n is WallSegment and (n as WallSegment).team == team and (n as WallSegment).tile == tile:
+		if n == null or not is_instance_valid(n) or not (n is WallSegment):
+			continue
+		var w := n as WallSegment
+		if w.team == team and w.tile == tile:
 			return true
-	return false
+	return _tile_has_own_gate(tile)
 
 
-## Incomplete wall + watch_tower foundations for this team (AoE scaffold count).
+## Incomplete wall / gate / watch_tower foundations for this team (AoE scaffold count).
 func unfinished_fortification_count() -> int:
 	var n := 0
 	var bgroup := "player_buildings" if team == 0 else "enemy_buildings"
@@ -811,7 +1094,12 @@ func unfinished_fortification_count() -> int:
 		var b := node as Building
 		if b.team != team or b.is_complete:
 			continue
-		if b.building_id == "stone_wall" or b.building_id == "palisade" or b.building_id == "watch_tower":
+		if (
+			b.building_id == "stone_wall"
+			or b.building_id == "palisade"
+			or b.building_id == "watch_tower"
+			or b.building_id == "gate"
+		):
 			n += 1
 	return n
 
@@ -862,7 +1150,12 @@ func _cancel_stale_foundations() -> void:
 		var b := node as Building
 		if b.team != team or b.is_complete:
 			continue
-		if b.building_id != "stone_wall" and b.building_id != "palisade" and b.building_id != "watch_tower":
+		if (
+			b.building_id != "stone_wall"
+			and b.building_id != "palisade"
+			and b.building_id != "watch_tower"
+			and b.building_id != "gate"
+		):
 			continue
 		var id := b.get_instance_id()
 		if not _foundation_born_at.has(id):
@@ -891,7 +1184,7 @@ func _refund_and_cancel_foundation(b: Building) -> void:
 	b.queue_free()
 
 
-## Smoke / nav: path from TC through west gap to a nearby resource (or west point).
+## Smoke / nav: path from TC through own gate (or west) to a nearby resource / beyond-ring point.
 func walls_not_sealing() -> bool:
 	var from := base_position
 	var to := base_position + Vector2(-320, 0)
@@ -900,6 +1193,12 @@ func walls_not_sealing() -> bool:
 		res = _nearest_resource(base_position)
 	if res != null:
 		to = res.global_position
+	## Prefer a point beyond the ring on the enemy axis (proves gate pass).
+	var enemy := _enemy_town_hall()
+	if enemy != null and is_instance_valid(enemy):
+		var dir: Vector2 = enemy.global_position - base_position
+		if dir.length() > 1.0:
+			to = base_position + dir.normalized() * float(perimeter_ring_radius() + 4) * float(WallNav.TILE)
 	return WallNav.path_exists(from, to, team, get_tree())
 
 
@@ -922,6 +1221,69 @@ func smoke_walls_on_perimeter_ring() -> bool:
 		if d > r + 1:
 			return false
 	return any and walls_not_sealing()
+
+
+## Smoke: ≥1 own gate on the perimeter ring band.
+func smoke_has_ring_gate() -> bool:
+	var base_tile := WallNav.world_to_tile(base_position)
+	var r := perimeter_ring_radius()
+	for n in get_tree().get_nodes_in_group("gates"):
+		if not (n is Gate):
+			continue
+		var g := n as Gate
+		if g.team != team:
+			continue
+		var on_ring := false
+		for t in g.occupied_tiles():
+			var d := maxi(absi(t.x - base_tile.x), absi(t.y - base_tile.y))
+			if d >= r and d <= r + 1:
+				on_ring = true
+				break
+		if on_ring:
+			return true
+	return false
+
+
+## Smoke: path from TC beyond the ring via own gate (gate tiles pass self, block foe).
+func smoke_villager_path_through_gate() -> bool:
+	if not smoke_has_ring_gate():
+		return false
+	var from := base_position
+	var dir := Vector2(-1.0, 0.0)
+	var enemy := _enemy_town_hall()
+	if enemy != null and is_instance_valid(enemy):
+		var delta: Vector2 = enemy.global_position - base_position
+		if delta.length() > 1.0:
+			dir = delta.normalized()
+	var to := base_position + dir * float(perimeter_ring_radius() + 4) * float(WallNav.TILE)
+	if not WallNav.path_exists(from, to, team, get_tree()):
+		return false
+	var gate_tiles := {}
+	var occ := WallNav.occupancy_map(get_tree())
+	var enemy_team := 0 if team == 1 else 1
+	for n in get_tree().get_nodes_in_group("gates"):
+		if not (n is Gate) or (n as Gate).team != team:
+			continue
+		for t in (n as Gate).occupied_tiles():
+			gate_tiles[t] = true
+			if WallNav.is_tile_blocked(t, team, occ):
+				return false
+			if not WallNav.is_tile_blocked(t, enemy_team, occ):
+				return false
+	## Prefer a path that actually steps on a gate tile (not a terrain gap).
+	var path := WallNav.find_path(from, to, team, get_tree())
+	if path.is_empty():
+		return true
+	for wp in path:
+		if gate_tiles.has(WallNav.world_to_tile(wp)):
+			return true
+	## Also accept if any gate tile is adjacent to a path step (diagonal A* corner-cut).
+	for wp in path:
+		var pt := WallNav.world_to_tile(wp)
+		for t in gate_tiles.keys():
+			if maxi(absi(pt.x - t.x), absi(pt.y - t.y)) <= 1:
+				return true
+	return false
 
 
 ## Smoke: no two own buildings have overlapping AABB footprints.
@@ -948,7 +1310,7 @@ func smoke_no_building_aabb_overlap() -> bool:
 	return true
 
 
-## House row/cluster south of TC (inside ring) — never west gap / barracks pile-up.
+## House row/cluster south of TC (inside ring) — never on the gate corridor.
 func _house_preferred_pos(index: int) -> Vector2:
 	var fp: Vector2 = BuildingPlacer.FOOTPRINTS.get("house", Vector2(56, 56))
 	## Sprite is 56×80 (taller than footprint) — pitch by sprite + ≥1 tile so roofs don't stack.
@@ -957,7 +1319,7 @@ func _house_preferred_pos(index: int) -> Vector2:
 	var cols := 4
 	var col := index % cols
 	var row := int(index / cols)
-	## South of TC (y≈200 clears barracks at +90); keep x ≥ -20 so west egress stays open.
+	## South of TC (y≈200 clears barracks at +90); keep x ≥ -20 so gate corridor stays open.
 	return base_position + Vector2(-20.0 + float(col) * pitch_x, 200.0 + float(row) * pitch_y)
 
 
@@ -965,13 +1327,26 @@ func _footprint_for(building_id: String) -> Vector2:
 	return BuildingPlacer.FOOTPRINTS.get(building_id, Vector2(72, 72)) as Vector2
 
 
-## True if site blocks the permanent western wall-gap / egress corridor.
+## True if site blocks the perimeter gate or its 1-tile corridor (inside + outside).
 func _blocks_west_gap(pos: Vector2, footprint: Vector2) -> bool:
 	var base_tile := WallNav.world_to_tile(base_position)
-	var t := WallNav.world_to_tile(pos)
-	var half_tiles := int(ceili(footprint.x * 0.5 / float(WallNav.TILE)))
-	## Keep ≥3 tiles west of TC clear (matches open west ring + N/S gap).
-	return t.x + half_tiles <= base_tile.x - 3
+	## Before the ring is planned, keep the western approach clear (future gate axis).
+	if _cached_wall_ring_radius <= 0 and _cached_gate_plan.is_empty():
+		var t := WallNav.world_to_tile(pos)
+		var half_tiles := int(ceili(footprint.x * 0.5 / float(WallNav.TILE)))
+		return t.x + half_tiles <= base_tile.x - 3
+	var gap := float(WallNav.TILE)
+	var plan := _perimeter_gate_plan(base_tile)
+	var ori := str(plan.get("orientation", "v"))
+	var gate_fp := Vector2(40, 120) if ori == "v" else Vector2(120, 40)
+	var gate_pos := _gate_world_center(plan)
+	if not _aabbs_clear(pos, footprint, gate_pos, gate_fp, gap):
+		return true
+	var tile_fp := Vector2(float(WallNav.TILE), float(WallNav.TILE))
+	for ct in _gate_corridor_clearance_tiles(base_tile):
+		if not _aabbs_clear(pos, footprint, WallNav.tile_center(ct), tile_fp, gap):
+			return true
+	return false
 
 
 ## AABB clearance: footprints must leave ≥1 tile (WallNav.TILE) between edges.
@@ -2036,5 +2411,6 @@ func standard_smoke_ok() -> bool:
 		and _waves_launched >= 1
 		and _first_wave_count >= WAVE_FIRST_MIN_STANDARD
 		and stone < 300
+		and smoke_has_ring_gate()
 		and walls_not_sealing()
 	)

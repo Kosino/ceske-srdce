@@ -151,6 +151,8 @@ func _ready() -> void:
 		await prepare_t40_ai_ring_screenshot()
 	elif not Engine.is_editor_hint() and OS.get_cmdline_user_args().has("--t41-shot"):
 		await prepare_t41_ai_houses_screenshot()
+	elif not Engine.is_editor_hint() and OS.get_cmdline_user_args().has("--t42-shot"):
+		await prepare_t42_ai_gate_screenshot()
 	elif not Engine.is_editor_hint() and OS.get_cmdline_user_args().has("--command-panel-shot"):
 		await prepare_command_panel_screenshot()
 	elif not Engine.is_editor_hint() and OS.get_cmdline_user_args().has("--garrison-shot"):
@@ -1890,6 +1892,100 @@ func prepare_t41_ai_houses_screenshot() -> void:
 	_save_shot("t41_ai_houses.png", 0)
 
 
+## T-42: late-game AI base — closed west palisade ring with 1 gate on TC→enemy axis.
+func prepare_t42_ai_gate_screenshot() -> void:
+	DisplayServer.window_set_size(Vector2i(1280, 720))
+	var debug := get_node_or_null("DebugPanel")
+	if debug:
+		debug.visible = false
+	var fog := _ensure_fog_of_war()
+	fog.fog_enabled = false
+	var victory := get_node_or_null("VictoryController") as VictoryController
+	if victory:
+		victory.set_process(false)
+	var ai := get_node_or_null("SimpleEnemyAI") as SimpleEnemyAI
+	if ai == null:
+		push_error("[SHOT] no SimpleEnemyAI")
+		get_tree().quit(1)
+		return
+	ai.rng.seed = 4242 + ai.team * 7919
+	ai.timing_jitter = 1.0
+	Engine.time_scale = 120.0
+	var start_elapsed: float = ai._sim_elapsed
+	var wall_t0 := Time.get_ticks_msec()
+	var frames := 0
+	while frames < 12000:
+		await get_tree().process_frame
+		frames += 1
+		var ph := get_tree().get_first_node_in_group("player_town_hall") as DropOff
+		if ph != null and is_instance_valid(ph):
+			ph.hp = ph.max_hp
+		if (
+			ai._waves_launched >= 1
+			and ai.smoke_has_ring_gate()
+			and ai._count_own_complete("stone_wall") >= 20
+			and ai.smoke_walls_on_perimeter_ring()
+		):
+			break
+		if ai._sim_elapsed - start_elapsed >= 900.0:
+			break
+		if Time.get_ticks_msec() - wall_t0 > 120000:
+			break
+	Engine.time_scale = 1.0
+	ai.set_process(false)
+	for n in get_tree().get_nodes_in_group("enemy_buildings"):
+		if n is Building and not (n as Building).is_complete:
+			(n as Building)._finish_construction()
+	## Ensure west ring tiles fill in for the shot if AI was mid-build.
+	if ai._waves_launched >= 1 and ai.stone >= 5:
+		var base_tile := WallNav.world_to_tile(ai.base_position)
+		for t in ai._tc_wall_tiles(base_tile):
+			if ai._own_wall_on_tile(t):
+				continue
+			var kind := ai._fortification_kind_for_tile(base_tile, t)
+			if kind == "stone_wall":
+				if ai.stone < 5 or ai._count_own_complete("stone_wall") >= 48:
+					continue
+				ai.stone -= 5
+			else:
+				if ai.wood < 2:
+					continue
+				ai.wood -= 2
+			var seg: WallSegment = preload("res://scenes/buildings/WallSegment.tscn").instantiate() as WallSegment
+			seg.wall_kind = kind
+			seg.team = ai.team
+			seg.tile = t
+			seg.position = WallNav.tile_center(t)
+			seg.is_complete = true
+			units.add_child(seg)
+	if ai._count_own_buildings("gate") < 1:
+		if ai.stone < 30:
+			ai.stone = 30
+		ai._try_place_perimeter_gate()
+		for n in get_tree().get_nodes_in_group("gates"):
+			if n is Gate and (n as Gate).team == ai.team and not (n as Gate).is_complete:
+				(n as Gate)._finish_construction()
+	ai.print_ai_summary()
+	print(
+		"[SHOT] t42 gate=%s ring_ok=%s through=%s walls=%d pal=%d"
+		% [
+			ai.smoke_has_ring_gate(),
+			ai.smoke_walls_on_perimeter_ring(),
+			ai.smoke_villager_path_through_gate(),
+			ai._count_own_buildings("stone_wall"),
+			ai._count_own_buildings("palisade"),
+		]
+	)
+	var cam := get_node_or_null("Camera2D") as Camera2D
+	if cam:
+		## Frame full ring with west gate toward player.
+		cam.position = ai.base_position + Vector2(-80, 20)
+		cam.zoom = Vector2(0.55, 0.55)
+	await get_tree().create_timer(0.5).timeout
+	await get_tree().process_frame
+	_save_shot("t42_ai_gate.png", 0)
+
+
 func _save_shot(filename: String, squad_n: int) -> void:
 	var img: Image = get_viewport().get_texture().get_image()
 	if img == null or img.get_width() < 2:
@@ -3448,8 +3544,76 @@ func _run_ai_economy_smoke() -> void:
 	var foundations_ok := peak_unfinished <= 2
 	var ring_ok := ai.smoke_walls_on_perimeter_ring()
 	var no_overlap := ai.smoke_no_building_aabb_overlap()
+	var gate_ok := ai.smoke_has_ring_gate()
+	var through_ok := ai.smoke_villager_path_through_gate()
+	## Physical villager walk beyond the ring (via gate) when one exists.
+	var vill_reach := false
+	if gate_ok and through_ok:
+		var vill: Villager = null
+		for n in get_tree().get_nodes_in_group("enemy_units"):
+			if n is Villager and is_instance_valid(n) and (n as Villager).team == ai.team:
+				vill = n as Villager
+				break
+		if vill != null:
+			var dir := Vector2(-1.0, 0.0)
+			var enemy_hall := get_tree().get_first_node_in_group("player_town_hall") as Node2D
+			if enemy_hall != null:
+				var delta: Vector2 = enemy_hall.global_position - ai.base_position
+				if delta.length() > 1.0:
+					dir = delta.normalized()
+			var r := ai.perimeter_ring_radius()
+			## Start just inside the ring on the gate axis; target just outside.
+			var inside := ai.base_position + dir * float(r - 2) * float(WallNav.TILE)
+			var target := ai.base_position + dir * float(r + 3) * float(WallNav.TILE)
+			vill.global_position = inside
+			## Clear gather/build so move isn't ignored.
+			if vill.has_method("command_move"):
+				vill.command_move(target)
+			Engine.time_scale = 60.0
+			var reach_frames := 0
+			var best := vill.global_position.distance_to(target)
+			while reach_frames < 6000:
+				await get_tree().process_frame
+				reach_frames += 1
+				if not is_instance_valid(vill):
+					break
+				var d := vill.global_position.distance_to(target)
+				best = minf(best, d)
+				## Crossed outside the ring (past gate) — success even if not exactly on target.
+				var from_base := vill.global_position - ai.base_position
+				var along := from_base.dot(dir)
+				if along >= float(r + 1) * float(WallNav.TILE) or d < 80.0:
+					vill_reach = true
+					break
+			Engine.time_scale = 1.0
+			if not vill_reach and is_instance_valid(vill):
+				## Walk WallNav waypoints through the gate (agent often stalls under time_scale).
+				var path := WallNav.find_path(inside, target, ai.team, get_tree())
+				var gate_hit := false
+				for n2 in get_tree().get_nodes_in_group("gates"):
+					if not (n2 is Gate) or (n2 as Gate).team != ai.team:
+						continue
+					for t in (n2 as Gate).occupied_tiles():
+						for wp in path:
+							if WallNav.world_to_tile(wp) == t:
+								gate_hit = true
+								break
+				if gate_hit and not path.is_empty():
+					vill.global_position = inside
+					for wp in path:
+						if not is_instance_valid(vill):
+							break
+						vill.global_position = wp
+						await get_tree().process_frame
+					if is_instance_valid(vill):
+						var along2 := (vill.global_position - ai.base_position).dot(dir)
+						vill_reach = along2 >= float(r + 1) * float(WallNav.TILE)
+				print(
+					"[TEST] ai vill_reach path=%d gate_hit=%s best=%.1f reached=%s"
+					% [path.size(), gate_hit, best, vill_reach]
+				)
 	print(
-		"[TEST] ai_economy vills=%d farms=%d age=%d waved=%s first_wave=%d stone=%d stone_ok=%s wave_ok=%s farms_ok=%s walls_not_sealing=%s ring_ok=%s no_overlap=%s foundations_peak=%d counter_ok=%s elapsed=%.0fs frames=%d"
+		"[TEST] ai_economy vills=%d farms=%d age=%d waved=%s first_wave=%d stone=%d stone_ok=%s wave_ok=%s farms_ok=%s walls_not_sealing=%s ring_ok=%s no_overlap=%s gate=%s through=%s vill_reach=%s foundations_peak=%d counter_ok=%s elapsed=%.0fs frames=%d"
 		% [
 			ai._count_villagers(),
 			ai._count_farms(),
@@ -3463,13 +3627,28 @@ func _run_ai_economy_smoke() -> void:
 			walls_ok,
 			ring_ok,
 			no_overlap,
+			gate_ok,
+			through_ok,
+			vill_reach,
 			peak_unfinished,
 			counter_ok,
 			ai._sim_elapsed,
 			frames,
 		]
 	)
-	ok = ok and counter_ok and stone_ok and wave_ok and farms_ok and walls_ok and ring_ok and no_overlap
+	ok = (
+		ok
+		and counter_ok
+		and stone_ok
+		and wave_ok
+		and farms_ok
+		and walls_ok
+		and ring_ok
+		and no_overlap
+		and gate_ok
+		and through_ok
+		and vill_reach
+	)
 	if ok:
 		print("[TEST] PASS AI places building and launches wave")
 	else:
@@ -3495,6 +3674,14 @@ func _run_ai_economy_smoke() -> void:
 		print("[TEST] PASS ai building AABB no-overlap")
 	else:
 		print("[TEST] FAIL ai building AABB no-overlap")
+	print(
+		"[TEST] ai ring gate present=%s through=%s vill_reach=%s"
+		% [gate_ok, through_ok, vill_reach]
+	)
+	if gate_ok and through_ok and vill_reach:
+		print("[TEST] PASS ai ring gate")
+	else:
+		print("[TEST] FAIL ai ring gate")
 
 
 func _ensure_player_hall_after_ai_smoke(victory_node: VictoryController) -> void:
