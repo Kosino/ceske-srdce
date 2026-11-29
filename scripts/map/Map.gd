@@ -91,6 +91,7 @@ func _ready() -> void:
 		await _run_water_blocks_land_smoke()
 		await _run_grid_hotkeys_smoke()
 		await _run_market_trade_smoke()
+		await _run_ai_bell_smoke()
 		print("[TEST] all headless smokes finished")
 		get_tree().quit(0)
 		return
@@ -168,6 +169,8 @@ func _ready() -> void:
 		await prepare_t43b_hotkeys_screenshot()
 	elif not Engine.is_editor_hint() and OS.get_cmdline_user_args().has("--t45-shot"):
 		await prepare_t45_market_screenshot()
+	elif not Engine.is_editor_hint() and OS.get_cmdline_user_args().has("--t46-shot"):
+		await prepare_t46_ai_bell_screenshot()
 	else:
 		await _sample_windowed_fps()
 	NotificationManager.show_message("Start: Radnice + vesničané + zdroje. F3 debug. F9 fog.")
@@ -6829,6 +6832,235 @@ func _run_market_trade_smoke() -> void:
 	market.queue_free()
 	GameManager.reset_market_prices()
 	await get_tree().physics_frame
+
+
+## T-46: AI town bell — Standard/Hard garrison on ≥3 combat near TC; return after 10 s clear; Easy off.
+func _run_ai_bell_smoke() -> void:
+	await get_tree().physics_frame
+	var ai := get_node_or_null("SimpleEnemyAI") as SimpleEnemyAI
+	if ai == null:
+		print("[TEST] FAIL ai_bell: no SimpleEnemyAI")
+		return
+	var prev_diff := GameManager.ai_difficulty
+	var was_proc := ai.is_processing()
+	ai.set_process(false)
+	GameManager.set_ai_difficulty(GameManager.DIFF_STANDARD)
+	## Economy / combat smokes may have wiped the enemy TC — ensure a hall for bell.
+	if ai._hall == null or not is_instance_valid(ai._hall):
+		var existing := get_tree().get_first_node_in_group("enemy_town_hall") as DropOff
+		if existing != null and is_instance_valid(existing):
+			ai._hall = existing
+			ai.base_position = existing.global_position
+		else:
+			var fresh: DropOff = DROPOFF_SCENE.instantiate() as DropOff
+			fresh.team = ai.team
+			fresh.position = ai.base_position if ai.base_position != Vector2.ZERO else ENEMY_TC_POS
+			fresh.spawn_parent = units
+			units.add_child(fresh)
+			ai._hall = fresh
+			ai.base_position = fresh.global_position
+			var victory := get_node_or_null("VictoryController") as VictoryController
+			if victory:
+				victory.set_process(false)
+				victory.watch_new_hall(fresh)
+	await get_tree().physics_frame
+	ai._reset_bell_state()
+
+	var hall: DropOff = ai._hall
+	var g := GarrisonController.ensure(hall)
+	## Two AI villagers on a gather task near TC.
+	var wood: ResourceNode = RESOURCE_SCENE.instantiate() as ResourceNode
+	wood.resource_type = "wood"
+	wood.amount_remaining = 200
+	wood.position = hall.global_position + Vector2(-90, 40)
+	units.add_child(wood)
+	var v1: Villager = VILLAGER_SCENE.instantiate() as Villager
+	v1.team = ai.team
+	v1.contribute_population = false
+	v1.position = hall.global_position + Vector2(36, 24)
+	units.add_child(v1)
+	var v2: Villager = VILLAGER_SCENE.instantiate() as Villager
+	v2.team = ai.team
+	v2.contribute_population = false
+	v2.position = hall.global_position + Vector2(48, 36)
+	units.add_child(v2)
+	await get_tree().physics_frame
+	v1.assign_gather(wood)
+	v2.assign_gather(wood)
+	await get_tree().physics_frame
+
+	## Home defender should pick up local threats when bell rings.
+	var defender: Soldier = SOLDIER_SCENE.instantiate() as Soldier
+	defender.team = ai.team
+	defender.contribute_population = false
+	defender.position = hall.global_position + Vector2(-40, 60)
+	units.add_child(defender)
+
+	## ≥3 enemy combat within 8 tiles.
+	var foes: Array = []
+	for i in 3:
+		var foe: Soldier = SOLDIER_SCENE.instantiate() as Soldier
+		foe.team = 0
+		foe.contribute_population = false
+		foe.position = hall.global_position + Vector2(60.0 + float(i) * 18.0, -20.0 + float(i) * 10.0)
+		units.add_child(foe)
+		foes.append(foe)
+	await get_tree().physics_frame
+
+	var threat_n := ai._count_combat_threats_near_tc()
+	ai._tick_base_defense(0.05)
+	## Force enter (skip walk) for headless determinism — same as T-35 bell smoke.
+	for vv in [v1, v2]:
+		if not vv.is_garrisoned:
+			g.try_enter(vv)
+	await get_tree().physics_frame
+	var call_ok := (
+		threat_n >= SimpleEnemyAI.BELL_THREAT_MIN
+		and ai._bell_active
+		and hall.bell_active
+		and v1.is_garrisoned
+		and v2.is_garrisoned
+		and g.count() >= 2
+	)
+	ai._home_army_defend()
+	var defend_ok := (
+		is_instance_valid(defender.attack_target)
+		and defender.attack_target in foes
+	)
+	print(
+		"[TEST] ai_bell call threats=%d active=%s gar=%d defend=%s"
+		% [threat_n, ai._bell_active, g.count(), defend_ok]
+	)
+
+	## Threat leaves — after 10 s clear, ungarrison + restore gather.
+	for foe in foes:
+		if foe != null and is_instance_valid(foe):
+			foe.queue_free()
+	foes.clear()
+	await get_tree().physics_frame
+	ai._tick_base_defense(SimpleEnemyAI.BELL_CLEAR_SEC)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var return_ok := (
+		not ai._bell_active
+		and not hall.bell_active
+		and not v1.is_garrisoned
+		and v1.target_resource == wood
+	)
+	print("[TEST] ai_bell return gather=%s ok=%s" % [v1.target_resource == wood, return_ok])
+
+	## Easy: never rings.
+	ai._reset_bell_state()
+	GameManager.set_ai_difficulty(GameManager.DIFF_EASY)
+	var easy_foes: Array = []
+	for i in 3:
+		var ef: Soldier = SOLDIER_SCENE.instantiate() as Soldier
+		ef.team = 0
+		ef.contribute_population = false
+		ef.position = hall.global_position + Vector2(50.0 + float(i) * 16.0, 10.0)
+		units.add_child(ef)
+		easy_foes.append(ef)
+	await get_tree().physics_frame
+	ai._tick_base_defense(0.05)
+	var easy_ok := not ai._bell_active and not hall.bell_active and not ai._uses_town_bell()
+	print("[TEST] ai_bell easy_off=%s" % easy_ok)
+
+	var all_ok := call_ok and defend_ok and return_ok and easy_ok
+	if all_ok:
+		print("[TEST] PASS AI town bell (garrison / return / Easy off)")
+	else:
+		print(
+			"[TEST] FAIL AI town bell call=%s defend=%s return=%s easy=%s"
+			% [call_ok, defend_ok, return_ok, easy_ok]
+		)
+
+	for n in [v1, v2, wood, defender] + easy_foes:
+		if n != null and is_instance_valid(n):
+			n.queue_free()
+	GameManager.set_ai_difficulty(prev_diff if prev_diff != "" else GameManager.DIFF_STANDARD)
+	ai._reset_bell_state()
+	ai.set_process(was_proc)
+	await get_tree().physics_frame
+
+
+## T-46: AI TC under attack — town bell garrison + home defender.
+func prepare_t46_ai_bell_screenshot() -> void:
+	DisplayServer.window_set_size(Vector2i(1280, 720))
+	var debug := get_node_or_null("DebugPanel")
+	if debug:
+		debug.visible = false
+	var fog := _ensure_fog_of_war()
+	if fog:
+		fog.fog_enabled = false
+	var victory := get_node_or_null("VictoryController") as VictoryController
+	if victory:
+		victory.set_process(false)
+	GameManager.set_ai_difficulty(GameManager.DIFF_STANDARD)
+	var ai := get_node_or_null("SimpleEnemyAI") as SimpleEnemyAI
+	if ai == null:
+		push_error("[SHOT] no SimpleEnemyAI")
+		get_tree().quit(1)
+		return
+	ai.set_process(false)
+	if ai._hall == null or not is_instance_valid(ai._hall):
+		var existing := get_tree().get_first_node_in_group("enemy_town_hall") as DropOff
+		if existing != null and is_instance_valid(existing):
+			ai._hall = existing
+			ai.base_position = existing.global_position
+		else:
+			var fresh: DropOff = DROPOFF_SCENE.instantiate() as DropOff
+			fresh.team = ai.team
+			fresh.position = ENEMY_TC_POS
+			fresh.spawn_parent = units
+			units.add_child(fresh)
+			ai._hall = fresh
+			ai.base_position = fresh.global_position
+	ai._reset_bell_state()
+	var hall: DropOff = ai._hall
+	var g := GarrisonController.ensure(hall)
+
+	var wood: ResourceNode = RESOURCE_SCENE.instantiate() as ResourceNode
+	wood.resource_type = "wood"
+	wood.amount_remaining = 200
+	wood.position = hall.global_position + Vector2(-100, 50)
+	units.add_child(wood)
+	var gar_vills: Array = []
+	for i in 4:
+		var v: Villager = VILLAGER_SCENE.instantiate() as Villager
+		v.team = ai.team
+		v.contribute_population = false
+		v.position = hall.global_position + Vector2(28.0 + float(i) * 12.0, 20.0 + float(i % 2) * 14.0)
+		units.add_child(v)
+		v.assign_gather(wood)
+		gar_vills.append(v)
+	var defender: Soldier = SOLDIER_SCENE.instantiate() as Soldier
+	defender.team = ai.team
+	defender.contribute_population = false
+	defender.position = hall.global_position + Vector2(-50, 70)
+	units.add_child(defender)
+	var foes: Array = []
+	for i in 4:
+		var foe: Soldier = SOLDIER_SCENE.instantiate() as Soldier
+		foe.team = 0
+		foe.contribute_population = false
+		foe.position = hall.global_position + Vector2(70.0 + float(i) * 22.0, -30.0 + float(i) * 12.0)
+		units.add_child(foe)
+		foes.append(foe)
+	await get_tree().physics_frame
+	ai._tick_base_defense(0.05)
+	for v in gar_vills:
+		if v is Villager and not (v as Villager).is_garrisoned:
+			g.try_enter(v as Villager)
+	ai._home_army_defend()
+	await get_tree().physics_frame
+	var cam := get_node_or_null("Camera2D") as RTSCamera
+	if cam:
+		cam.set_zoom_clamped(1.05)
+		cam.center_at(hall.global_position + Vector2(40, 10))
+	await get_tree().create_timer(0.55).timeout
+	await get_tree().process_frame
+	print("[SHOT] t46 bell active=%s gar=%d foes=%d" % [ai._bell_active, g.count(), foes.size()])
+	_save_shot("t46_ai_bell.png", g.count())
 
 
 func _find_shore_world_pos() -> Vector2:

@@ -101,7 +101,7 @@ Skupinový pohyb (2+ jednotky): formace kolem cíle RMB; celá skupina jde rychl
 
 ### Lepší AI (Fáze 2)
 
-Nepřítel = **Husité**. Vlastní stockpile (ne GameManager hráče). Bootstrap: radnice + 3 vesničané + zdroje. Economy: těžba, Dům, Kasárna, trénink zbrojnošů. Po `WAVE_MIN_UNITS` jednotkách vysílá vlnu na hráče.
+Nepřítel = **Husité**. Vlastní stockpile (ne GameManager hráče). Bootstrap: radnice + 3 vesničané + zdroje. Economy: těžba, Dům, Kasárna, trénink zbrojnošů. Po `WAVE_MIN_UNITS` jednotkách vysílá vlnu na hráče. **T-46 zvonek:** Standard/Hard — ≥3 nepřátelské bojové jednotky ≤8 dlaždic od AI radnice → posádka (TC/věže) + domácí armáda brání; po 10 s bez hrozby zpět k práci (Easy bez zvonku; BalanceSim beze změny).
 
 **Schváleno (CS Designer) 2026-11-22:**
 

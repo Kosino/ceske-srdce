@@ -43,6 +43,11 @@ const AGE_UP_MIN_VILLS := 8 ## don't burn 500 food before eco is online
 const AGE_UP_MIN_VILLS_EASY := 10 ## Easy: slower Age 2
 const AGE_UP_MIN_VILLS_HARD := 5 ## Hard: faster Age 2
 const AGE2_RESEARCH_MULT_HARD := 0.65 ## Hard: Age 1→2 research faster
+## T-46: AoE II town bell — ≥3 enemy combat within 8 tiles of TC → garrison + home army.
+const BELL_THREAT_RADIUS := 8.0 * 40.0
+const BELL_THREAT_MIN := 3
+const BELL_CLEAR_SEC := 10.0
+const HOME_DEFEND_RADIUS := 20.0 * 40.0
 
 ## Counter pick from TechData.unit_role roles (AoE rock-paper-scissors on main).
 ## many archers → cavalry / swordsmen; many cavalry → spearmen.
@@ -119,6 +124,9 @@ var _smoke_max_unfinished_fortifications: int = 0
 var _cached_wall_ring_radius: int = 0
 ## Cached perimeter gate plan (anchor / orientation / tiles) after first resolve.
 var _cached_gate_plan: Dictionary = {}
+## T-46 town bell (Standard/Hard only; BalanceSim off).
+var _bell_active: bool = false
+var _bell_clear_timer: float = 0.0
 
 
 func _ready() -> void:
@@ -180,6 +188,7 @@ func configure_sim(sim_seed: int, jitter: float, strat: String = BalanceSim.STRA
 	_smoke_max_unfinished_fortifications = 0
 	_cached_wall_ring_radius = 0
 	_cached_gate_plan.clear()
+	_reset_bell_state()
 	print("[AI] team=%d strategy=%s" % [team, strategy])
 
 
@@ -214,7 +223,15 @@ func configure_standard(sim_seed: int, jitter: float = 1.0) -> void:
 	_smoke_max_unfinished_fortifications = 0
 	_cached_wall_ring_radius = 0
 	_cached_gate_plan.clear()
+	_reset_bell_state()
 	print("[AI] team=%d standard seed=%d" % [team, sim_seed])
+
+
+func _reset_bell_state() -> void:
+	if _bell_active and _hall != null and is_instance_valid(_hall) and _hall.bell_active:
+		_hall.ai_return_from_bell()
+	_bell_active = false
+	_bell_clear_timer = 0.0
 
 
 func add_resource(type: String, amount: int) -> void:
@@ -352,6 +369,8 @@ func _process(delta: float) -> void:
 		age_research_remaining -= delta
 		if age_research_remaining <= 0.0:
 			_complete_age_research()
+
+	_tick_base_defense(delta)
 
 	_combat_timer -= delta
 	if _combat_timer <= 0.0:
@@ -1737,15 +1756,20 @@ func _try_reseed_farms() -> void:
 
 
 func _assign_gatherers() -> void:
+	## Town bell: leave snapped / garrisoned villagers alone until return-to-work.
+	if _bell_active:
+		return
 	var weights := _desired_gather_weights()
 	var counts := {"food": 0, "wood": 0, "gold": 0, "stone": 0}
 	var idle: Array = []
 	var food_critical := food < 100
 	for n in get_tree().get_nodes_in_group("villagers"):
-		if not (n is Villager):
+		if not is_instance_valid(n) or not (n is Villager):
 			continue
 		var v := n as Villager
 		if v.team != team:
+			continue
+		if v.is_garrisoned or v._garrison_target != null:
 			continue
 		if v.state == Villager.State.BUILDING or v.state == Villager.State.MOVE_TO_BUILD:
 			continue
@@ -1835,6 +1859,8 @@ func _most_needed_resource(weights: Dictionary, counts: Dictionary) -> String:
 
 
 func _assign_builders() -> void:
+	if _bell_active:
+		return
 	## Keep gatherers on food when the first wave still needs units.
 	if (
 		not BalanceSim.active
@@ -1859,6 +1885,8 @@ func _assign_builders() -> void:
 				continue
 			var v := vn as Villager
 			if v.team != team:
+				continue
+			if v.is_garrisoned or v._garrison_target != null:
 				continue
 			if v.state == Villager.State.BUILDING or v.state == Villager.State.MOVE_TO_BUILD:
 				continue
@@ -2436,6 +2464,10 @@ func _nearest_resource_of_type(from_pos: Vector2, want_type: String) -> Node2D:
 
 
 func _assign_combat_targets() -> void:
+	## T-46: while town bell is up, home army stays on local threats.
+	if _bell_active:
+		_home_army_defend()
+		return
 	if not _launched_wave:
 		return
 	if _retreating:
@@ -2458,6 +2490,113 @@ func _assign_combat_targets() -> void:
 		var target := _nearest_enemy_threat(unit.global_position)
 		if target:
 			unit.command_attack(target)
+
+
+## T-46: Standard/Hard town bell — BalanceSim unchanged; Easy never rings.
+func _uses_town_bell() -> bool:
+	if BalanceSim.active:
+		return false
+	return _difficulty() != GameManager.DIFF_EASY
+
+
+func _tick_base_defense(delta: float) -> void:
+	if not _bootstrapped or _hall == null or not is_instance_valid(_hall):
+		return
+	if not _uses_town_bell():
+		if _bell_active:
+			_ai_return_from_bell()
+		return
+	var threat_n := _count_combat_threats_near_tc()
+	if threat_n >= BELL_THREAT_MIN:
+		_bell_clear_timer = 0.0
+		if not _bell_active:
+			_ai_ring_bell()
+		_home_army_defend()
+	elif _bell_active:
+		_bell_clear_timer += delta
+		if _bell_clear_timer >= BELL_CLEAR_SEC:
+			_ai_return_from_bell()
+
+
+func _ai_ring_bell() -> void:
+	if _hall == null or not is_instance_valid(_hall):
+		return
+	_hall.ai_ring_town_bell()
+	_bell_active = _hall.bell_active
+	_bell_clear_timer = 0.0
+	print("[AI] team=%d town bell ON threats=%d" % [team, _count_combat_threats_near_tc()])
+
+
+func _ai_return_from_bell() -> void:
+	if _hall != null and is_instance_valid(_hall) and _hall.bell_active:
+		_hall.ai_return_from_bell()
+	_bell_active = false
+	_bell_clear_timer = 0.0
+	print("[AI] team=%d town bell OFF — return to work" % team)
+
+
+func _count_combat_threats_near_tc() -> int:
+	return _enemy_combat_near_tc().size()
+
+
+func _enemy_combat_near_tc() -> Array:
+	var out: Array = []
+	var origin := base_position
+	if _hall != null and is_instance_valid(_hall):
+		origin = _hall.global_position
+	var enemy_team := 1 if team == 0 else 0
+	var ugroup := "player_units" if enemy_team == 0 else "enemy_units"
+	for n in get_tree().get_nodes_in_group(ugroup):
+		if not (n is Unit) or not is_instance_valid(n):
+			continue
+		var u := n as Unit
+		if u.team != enemy_team or u.is_garrisoned:
+			continue
+		if u is Villager or u is Monk:
+			continue
+		if not _is_combat_unit(u):
+			continue
+		if origin.distance_to(u.global_position) <= BELL_THREAT_RADIUS:
+			out.append(u)
+	return out
+
+
+func _is_combat_unit(u: Unit) -> bool:
+	return (
+		u is Soldier or u is Spearman or u is Archer or u is LightCavalry or u is Knight
+		or u is BojovnikBradatice or u is Druzinik or u is ValecnyVuz or u is Lancknecht
+		or u is Ram or u is Trebuchet
+	)
+
+
+func _home_army_defend() -> void:
+	var threats := _enemy_combat_near_tc()
+	if threats.is_empty():
+		## Wider scan: anything near base (retreating / lingering attackers).
+		var origin := base_position
+		if _hall != null and is_instance_valid(_hall):
+			origin = _hall.global_position
+		var nearest := _nearest_enemy_threat(origin)
+		if nearest == null:
+			return
+		threats = [nearest]
+	for u in _own_military():
+		if not (u is Unit) or not is_instance_valid(u):
+			continue
+		var unit := u as Unit
+		if unit.global_position.distance_to(base_position) > HOME_DEFEND_RADIUS:
+			continue
+		var best: Node2D = null
+		var best_d := INF
+		for t in threats:
+			if t == null or not is_instance_valid(t):
+				continue
+			var d := unit.global_position.distance_to((t as Node2D).global_position)
+			if d < best_d:
+				best_d = d
+				best = t as Node2D
+		if best != null and unit.attack_target != best:
+			unit.command_attack(best)
 
 
 func _nearest_enemy_threat(from_pos: Vector2) -> Node2D:
