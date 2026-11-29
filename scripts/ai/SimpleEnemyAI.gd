@@ -59,6 +59,7 @@ const BLACKSMITH_SCENE := preload("res://scenes/buildings/Blacksmith.tscn")
 const STABLE_SCENE := preload("res://scenes/buildings/Stable.tscn")
 const CASTLE_SCENE := preload("res://scenes/buildings/Castle.tscn")
 const MONASTERY_SCENE := preload("res://scenes/buildings/Monastery.tscn")
+const MARKET_SCENE := preload("res://scenes/buildings/Market.tscn")
 const UNIVERSITY_SCENE := preload("res://scenes/buildings/University.tscn")
 const SIEGE_WORKSHOP_SCENE := preload("res://scenes/buildings/SiegeWorkshop.tscn")
 const TOWER_SCENE := preload("res://scenes/buildings/WatchTower.tscn")
@@ -433,6 +434,7 @@ func _tick_economy() -> void:
 	_try_train_army()
 	_try_blacksmith_research()
 	_try_university_research()
+	_try_market_sell_surplus()
 	_note_unfinished_fortification_peak()
 
 
@@ -690,6 +692,16 @@ func _try_place_next_building() -> void:
 		return
 	if age >= 3 and _count_own_buildings("monastery") < 1 and wood >= 175:
 		_try_place_building("monastery", base_position + Vector2(-130, 40))
+		return
+	## T-45: market for optional surplus-wood sell (Standard/Hard only).
+	if (
+		not BalanceSim.active
+		and _difficulty() != GameManager.DIFF_EASY
+		and age >= 3
+		and _count_own_buildings("market") < 1
+		and wood >= 175
+	):
+		_try_place_building("market", base_position + Vector2(130, 40))
 		return
 	if age >= 4 and _count_own_buildings("university") < 1 and wood >= 200:
 		_try_place_building("university", base_position + Vector2(40, -140))
@@ -1584,6 +1596,11 @@ func _try_place_building(building_id: String, pos: Vector2) -> bool:
 				return false
 			wood -= 175
 			building = MONASTERY_SCENE.instantiate() as Building
+		"market":
+			if wood < 175:
+				return false
+			wood -= 175
+			building = MARKET_SCENE.instantiate() as Building
 		"university":
 			if wood < 200:
 				return false
@@ -1657,6 +1674,23 @@ func _try_blacksmith_research() -> void:
 		if smith.can_enqueue(tech_id):
 			smith.enqueue_tech(tech_id)
 		return
+
+
+## T-45: Standard/Hard only — sell one 100-lot of wood when stockpile > 600.
+func _try_market_sell_surplus() -> void:
+	if BalanceSim.active:
+		return
+	if _difficulty() == GameManager.DIFF_EASY:
+		return
+	if wood <= 600:
+		return
+	if _count_own_complete("market") < 1:
+		return
+	var price := GameManager.get_market_price(team, "wood")
+	var gain := GameManager.market_sell_gold(price)
+	wood -= GameManager.MARKET_LOT
+	gold += gain
+	GameManager.note_market_sell(team, "wood")
 
 
 func _try_university_research() -> void:

@@ -47,7 +47,7 @@ func _ready() -> void:
 		"--siege-shot", "--farms-shot", "--reseed-shot", "--build-bar-shot", "--controls-shot",
 		"--team-shot", "--walk-shot", "--walk-v2-shot", "--cav-walk-shot", "--team-read-shot",
 		"--fog-shot", "--fog-polish-shot", "--fog-snapshot-shot", "--command-panel-shot",
-		"--garrison-shot", "--t36-ui-shot", "--dock-shot", "--t43b-shot",
+		"--garrison-shot", "--t36-ui-shot", "--dock-shot", "--t43b-shot", "--t45-shot",
 	]:
 		if args.has(flag):
 			get_tree().change_scene_to_file(MAP_SCENE)

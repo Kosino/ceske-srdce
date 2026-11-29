@@ -154,7 +154,7 @@ Farma (T-19/T-25): po dostavbě stav `sown` se zásobou 175 jídla; sklizeň →
 | Brána *(Schváleno 2026-11-22)* | 30 K | 10 s | 1500 | nahrazuje 3 segmenty; vlastní jednotky projdou, nepřátelé ne |
 | Strážní věž *(Schváleno 2026-11-22)* | 125 K + 25 D | 40 s | 1000 | 40×40, věk 2; útok 5 pierce / dosah 7 dlaždic |
 | Klášter *(NÁVRH AoE II-like)* | 175 D | 40 s | 2100 | 80×80, věk 3; trénuje Mnicha |
-| Tržiště *(NÁVRH AoE II-like)* | 175 D | 60 s | 2100 | 80×80, věk 3; obchod (základ) |
+| Tržiště *(T-45 AoE II trade)* | 175 D | 60 s | 2100 | 80×80, věk 3; koupit/prodat J/D/K po 100; cena 100 Z start, ±/−5 za obchod (20–300), prodej −30 % |
 | Univerzita *(NÁVRH AoE II-like)* | 200 D | 60 s | 2100 | 80×80, věk 4; techy Zednictví / Balistika / Strojní věž |
 | Obléhací dílna *(Schváleno T-13)* | 200 D | 60 s | 2100 | 80×80, věk 4; vyžaduje Univerzitu; Beranidlo + Trebuchet |
 

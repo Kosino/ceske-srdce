@@ -39,6 +39,17 @@ var ai_difficulty: String = DIFF_STANDARD
 ## Per-team researched tech ids (once per game / team).
 var _researched: Dictionary = {0: {}, 1: {}}
 
+## T-45: AoE II–like market commodity prices (gold per 100-lot), per team.
+const MARKET_LOT := 100
+const MARKET_PRICE_START := 100
+const MARKET_PRICE_STEP := 5
+const MARKET_PRICE_MIN := 20
+const MARKET_PRICE_MAX := 300
+const MARKET_SELL_RATE := 0.7 ## 30% fee — sell receives 70% of listed price
+const MARKET_RESOURCES := ["food", "wood", "stone"]
+## team -> { food/wood/stone -> price }
+var _market_prices: Dictionary = {}
+
 
 func set_ai_difficulty(diff: String) -> void:
 	if diff in DIFFICULTIES:
@@ -183,6 +194,20 @@ func add_resource(type: String, amount: int) -> void:
 	resources_changed.emit()
 
 
+func get_stock(type: String) -> int:
+	match type:
+		"food":
+			return food
+		"wood":
+			return wood
+		"gold":
+			return gold
+		"stone":
+			return stone
+		_:
+			return 0
+
+
 func can_afford(cost: Dictionary) -> bool:
 	return (
 		food >= cost.get("food", 0)
@@ -201,6 +226,89 @@ func spend(cost: Dictionary) -> bool:
 	stone -= cost.get("stone", 0)
 	resources_changed.emit()
 	return true
+
+
+func reset_market_prices() -> void:
+	_market_prices = {
+		0: {"food": MARKET_PRICE_START, "wood": MARKET_PRICE_START, "stone": MARKET_PRICE_START},
+		1: {"food": MARKET_PRICE_START, "wood": MARKET_PRICE_START, "stone": MARKET_PRICE_START},
+	}
+
+
+func _ensure_market_prices() -> void:
+	if _market_prices.is_empty():
+		reset_market_prices()
+
+
+func get_market_price(team: int, resource: String) -> int:
+	_ensure_market_prices()
+	if resource not in MARKET_RESOURCES:
+		return MARKET_PRICE_START
+	var bag: Dictionary = _market_prices.get(team, {})
+	return int(bag.get(resource, MARKET_PRICE_START))
+
+
+func market_sell_gold(price: int) -> int:
+	return maxi(1, int(round(float(price) * MARKET_SELL_RATE)))
+
+
+func can_market_buy(team: int, resource: String) -> bool:
+	if team != 0 or resource not in MARKET_RESOURCES:
+		return false
+	return gold >= get_market_price(team, resource)
+
+
+func can_market_sell(team: int, resource: String) -> bool:
+	if team != 0 or resource not in MARKET_RESOURCES:
+		return false
+	return get_stock(resource) >= MARKET_LOT
+
+
+func _bump_market_price(team: int, resource: String, delta: int) -> void:
+	_ensure_market_prices()
+	if not _market_prices.has(team):
+		_market_prices[team] = {
+			"food": MARKET_PRICE_START, "wood": MARKET_PRICE_START, "stone": MARKET_PRICE_START
+		}
+	var bag: Dictionary = _market_prices[team]
+	var next := clampi(int(bag.get(resource, MARKET_PRICE_START)) + delta, MARKET_PRICE_MIN, MARKET_PRICE_MAX)
+	bag[resource] = next
+
+
+## Player (team 0) buy 100 of resource for current gold price; price +5 (clamp 20–300).
+func market_buy(team: int, resource: String) -> bool:
+	if team != 0 or resource not in MARKET_RESOURCES:
+		return false
+	var price := get_market_price(team, resource)
+	if gold < price:
+		return false
+	if not spend({"gold": price}):
+		return false
+	add_resource(resource, MARKET_LOT)
+	_bump_market_price(team, resource, MARKET_PRICE_STEP)
+	return true
+
+
+## Player (team 0) sell 100 of resource for 70% of listed price; price −5 (clamp 20–300).
+func market_sell(team: int, resource: String) -> bool:
+	if team != 0 or resource not in MARKET_RESOURCES:
+		return false
+	if get_stock(resource) < MARKET_LOT:
+		return false
+	var price := get_market_price(team, resource)
+	var gain := market_sell_gold(price)
+	if not spend({resource: MARKET_LOT}):
+		return false
+	add_resource("gold", gain)
+	_bump_market_price(team, resource, -MARKET_PRICE_STEP)
+	return true
+
+
+## AI / non-player: adjust team price after an external sell (stockpile owned by AI).
+func note_market_sell(team: int, resource: String) -> void:
+	if resource not in MARKET_RESOURCES:
+		return
+	_bump_market_price(team, resource, -MARKET_PRICE_STEP)
 
 
 func can_add_population(n: int) -> bool:
