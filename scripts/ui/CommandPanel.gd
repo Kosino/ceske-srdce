@@ -148,6 +148,7 @@ func _process(delta: float) -> void:
 	_refresh_build_costs()
 	_refresh_all_tech_buttons()
 	_refresh_farm_reseed_button()
+	_annotate_production_hotkeys()
 	# Keep SelectionInfo research timer fresh while research building selected.
 	var sel := SelectionManager.selected_building
 	if sel != null and is_instance_valid(sel) and (sel is Blacksmith or sel is University):
@@ -235,8 +236,8 @@ func _ensure_build_row() -> void:
 		var btn := Button.new()
 		btn.name = "Build_%s" % bid
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		btn.clip_text = true
-		btn.add_theme_font_size_override("font_size", 12)
+		btn.clip_text = false
+		btn.add_theme_font_size_override("font_size", 11)
 		btn.pressed.connect(_on_build_pressed.bind(bid))
 		_build_row.add_child(btn)
 		_build_buttons[bid] = btn
@@ -383,10 +384,12 @@ func _refresh_context_ui() -> void:
 			train_spearman.visible = false
 		if train_archer:
 			train_archer.visible = false
+	_annotate_production_hotkeys()
 
 
 func _refresh_build_costs() -> void:
-	for def in BUILD_BUTTONS:
+	for i in BUILD_BUTTONS.size():
+		var def: Dictionary = BUILD_BUTTONS[i]
 		var bid: String = def["id"]
 		var btn: Button = _build_buttons.get(bid)
 		if btn == null:
@@ -394,23 +397,26 @@ func _refresh_build_costs() -> void:
 		var base: Dictionary = BuildingPlacer.COSTS.get(bid, {})
 		var cost := GameManager.adjust_building_cost(base, 0)
 		var cost_txt := CivData.format_cost(cost)
-		btn.text = "%s\n%s" % [def["name"], cost_txt]
+		var name_line := "%s" % def["name"]
+		btn.text = "%s\n%s" % [GridHotkeys.annotate(name_line, i), cost_txt]
 		var unlocked := GameManager.is_building_unlocked(bid)
 		var prereq_ok := true
 		if bid == "stable" or bid == "siege_workshop":
 			var placer := get_tree().get_first_node_in_group("building_placer") as BuildingPlacer
 			prereq_ok = placer != null and placer._prereq_met(bid)
 		btn.disabled = not unlocked or not prereq_ok
+		var hk := GridHotkeys.label_for_slot(i)
+		var hk_tip := (" [%s]" % hk) if hk != "" else ""
 		if not unlocked:
 			var need_age := AgeData.building_unlock_age(bid)
-			btn.tooltip_text = "Zamčeno do věku %s (%d)" % [AgeData.age_name(need_age), need_age]
+			btn.tooltip_text = "Zamčeno do věku %s (%d)%s" % [AgeData.age_name(need_age), need_age, hk_tip]
 		elif not prereq_ok:
 			btn.tooltip_text = (
-				"Vyžaduje dokončenou Univerzitu" if bid == "siege_workshop"
-				else "Vyžaduje dokončenou Kasárnu"
+				("Vyžaduje dokončenou Univerzitu%s" % hk_tip) if bid == "siege_workshop"
+				else ("Vyžaduje dokončenou Kasárnu%s" % hk_tip)
 			)
 		else:
-			btn.tooltip_text = "Cena (civ): %s" % cost_txt
+			btn.tooltip_text = "Cena (civ): %s%s" % [cost_txt, hk_tip]
 
 
 func _on_build_pressed(building_id: String) -> void:
@@ -1157,3 +1163,119 @@ func get_town_bell_button() -> Button:
 
 func is_garrison_row_visible() -> bool:
 	return _garrison_row != null and _garrison_row.visible
+
+
+## T-43b: AoE grid hotkey — villager builds or selected-building production/techs.
+func try_grid_hotkey(keycode: int) -> bool:
+	var slot := GridHotkeys.slot_for_keycode(keycode)
+	if slot < 0:
+		return false
+	if SelectionManager.has_selected_villager():
+		return _try_build_grid_hotkey(slot)
+	return _try_production_grid_hotkey(slot)
+
+
+func _try_build_grid_hotkey(slot: int) -> bool:
+	if slot < 0 or slot >= BUILD_BUTTONS.size():
+		return false
+	var bid: String = BUILD_BUTTONS[slot]["id"]
+	var btn: Button = _build_buttons.get(bid) as Button
+	if btn != null and btn.disabled:
+		NotificationManager.show_message("Nelze postavit: %s" % BUILD_BUTTONS[slot]["name"])
+		return true
+	_on_build_pressed(bid)
+	return true
+
+
+func _try_production_grid_hotkey(slot: int) -> bool:
+	var entries := _production_hotkey_entries()
+	if slot < 0 or slot >= entries.size():
+		return false
+	var entry: Dictionary = entries[slot]
+	var btn: Button = entry.get("btn") as Button
+	if btn != null and btn.disabled:
+		return true
+	var run: Callable = entry.get("run") as Callable
+	if run.is_valid():
+		run.call()
+	return true
+
+
+## Ordered left→right production / research actions for the current building context.
+func _production_hotkey_entries() -> Array:
+	var entries: Array = []
+	if train_row != null and train_row.visible:
+		if train_villager != null and train_villager.visible:
+			entries.append({"btn": train_villager, "run": Callable(self, "_on_train_villager_pressed")})
+		if train_soldier != null and train_soldier.visible:
+			entries.append({"btn": train_soldier, "run": Callable(self, "_on_train_soldier_pressed")})
+		if train_spearman != null and train_spearman.visible:
+			entries.append({"btn": train_spearman, "run": Callable(self, "_on_train_spearman_pressed")})
+		if train_archer != null and train_archer.visible:
+			entries.append({"btn": train_archer, "run": Callable(self, "_on_train_archer_pressed")})
+	if _tech_row != null and _tech_row.visible:
+		for tech_id in TechData.BLACKSMITH_ORDER:
+			var btn: Button = _tech_buttons.get(tech_id) as Button
+			if btn != null and btn.visible:
+				entries.append({"btn": btn, "run": Callable(self, "_on_tech_pressed").bind(tech_id)})
+	if _uni_tech_row != null and _uni_tech_row.visible:
+		for tech_id in TechData.UNIVERSITY_ORDER:
+			var btn: Button = _uni_tech_buttons.get(tech_id) as Button
+			if btn != null and btn.visible:
+				entries.append({"btn": btn, "run": Callable(self, "_on_uni_tech_pressed").bind(tech_id)})
+	if _cavalry_row != null and _cavalry_row.visible:
+		for unit_id in ["light_cavalry", "knight"]:
+			var btn: Button = _cavalry_buttons.get(unit_id) as Button
+			if btn != null and btn.visible:
+				entries.append({"btn": btn, "run": Callable(self, "_on_cavalry_train_pressed").bind(unit_id)})
+	if _siege_row != null and _siege_row.visible:
+		for unit_id in ["ram", "trebuchet"]:
+			var btn: Button = _siege_buttons.get(unit_id) as Button
+			if btn != null and btn.visible:
+				entries.append({"btn": btn, "run": Callable(self, "_on_siege_train_pressed").bind(unit_id)})
+	if _unique_row != null and _unique_row.visible and _unique_button != null and _unique_button.visible:
+		entries.append({"btn": _unique_button, "run": Callable(self, "_on_unique_train_pressed")})
+	if _monk_row != null and _monk_row.visible and _monk_button != null and _monk_button.visible:
+		entries.append({"btn": _monk_button, "run": Callable(self, "_on_monk_train_pressed")})
+	if _market_row != null and _market_row.visible and _market_button != null and _market_button.visible:
+		entries.append({"btn": _market_button, "run": Callable(self, "_on_market_trade_pressed")})
+	if _farm_reseed_row != null and _farm_reseed_row.visible and _farm_reseed_button != null and _farm_reseed_button.visible:
+		entries.append({"btn": _farm_reseed_button, "run": Callable(self, "_on_farm_reseed_pressed")})
+	if _dock_row != null and _dock_row.visible and _fishing_boat_button != null and _fishing_boat_button.visible:
+		entries.append({"btn": _fishing_boat_button, "run": Callable(self, "_on_fishing_boat_train_pressed")})
+	if _garrison_row != null and _garrison_row.visible and _ungarrison_button != null and _ungarrison_button.visible:
+		entries.append({"btn": _ungarrison_button, "run": Callable(self, "_on_ungarrison_pressed")})
+	return entries
+
+
+func _annotate_production_hotkeys() -> void:
+	var entries := _production_hotkey_entries()
+	for i in entries.size():
+		var btn: Button = entries[i].get("btn") as Button
+		if btn == null:
+			continue
+		var letter := GridHotkeys.label_for_slot(i)
+		if letter == "":
+			continue
+		# Avoid stacking annotations on periodic refresh.
+		var base := _strip_hotkey_annotation(btn.text)
+		btn.text = GridHotkeys.annotate(base, i)
+		var tip := _strip_hotkey_annotation(str(btn.tooltip_text))
+		if tip == "":
+			btn.tooltip_text = "Klávesa %s" % letter
+		else:
+			btn.tooltip_text = "%s [%s]" % [tip, letter]
+
+
+func _strip_hotkey_annotation(text: String) -> String:
+	# Remove leading "[Q] " or trailing " [Q]" markers from any line.
+	var lines := text.split("\n")
+	for i in lines.size():
+		var line: String = lines[i]
+		if line.length() >= 4 and line.begins_with("[") and line.find("] ") == 2:
+			lines[i] = line.substr(4)
+			continue
+		var idx := line.rfind(" [")
+		if idx >= 0 and line.ends_with("]") and line.length() - idx <= 5:
+			lines[i] = line.substr(0, idx)
+	return "\n".join(lines)

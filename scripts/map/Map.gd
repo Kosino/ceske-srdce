@@ -88,6 +88,7 @@ func _ready() -> void:
 		await _run_balance_harness_smoke()
 		await _run_dock_fishing_smoke()
 		await _run_water_blocks_land_smoke()
+		await _run_grid_hotkeys_smoke()
 		print("[TEST] all headless smokes finished")
 		get_tree().quit(0)
 		return
@@ -161,6 +162,8 @@ func _ready() -> void:
 		await prepare_t36_ui_screenshot()
 	elif not Engine.is_editor_hint() and OS.get_cmdline_user_args().has("--dock-shot"):
 		await prepare_dock_screenshot()
+	elif not Engine.is_editor_hint() and OS.get_cmdline_user_args().has("--t43b-shot"):
+		await prepare_t43b_hotkeys_screenshot()
 	else:
 		await _sample_windowed_fps()
 	NotificationManager.show_message("Start: Radnice + vesničané + zdroje. F3 debug. F9 fog.")
@@ -5541,7 +5544,7 @@ func _run_command_panel_context_smoke() -> void:
 			vesn != null
 			and vesn.visible
 			and row_vis
-			and vesn.text == "Vesničan"
+			and "Vesničan" in vesn.text
 			and "Vesničan" in vesn.tooltip_text
 		)
 
@@ -5563,8 +5566,8 @@ func _run_command_panel_context_smoke() -> void:
 	var labels_ok: bool = (
 		sol_btn != null and spear_btn != null
 		and sol_btn.visible and spear_btn.visible
-		and sol_btn.text == "Zbrojnoš"
-		and spear_btn.text == "Kopiník"
+		and "Zbrojnoš" in sol_btn.text
+		and "Kopiník" in spear_btn.text
 		and "60" in sol_btn.tooltip_text
 		and "35" in spear_btn.tooltip_text
 		and not sol_btn.clip_text
@@ -5586,7 +5589,7 @@ func _run_command_panel_context_smoke() -> void:
 	var archer_label_ok: bool = (
 		arch_btn != null
 		and arch_btn.visible
-		and arch_btn.text == "Lučištník"
+		and "Lučištník" in arch_btn.text
 		and "45" in arch_btn.tooltip_text
 		and not arch_btn.clip_text
 	)
@@ -6506,6 +6509,144 @@ func _run_water_blocks_land_smoke() -> void:
 		print("[TEST] FAIL water blocks land")
 
 
+## T-43b: AoE grid hotkeys — build (villager) + train (barracks) + tech (blacksmith).
+func _run_grid_hotkeys_smoke() -> void:
+	await get_tree().physics_frame
+	GameManager.current_age = 2
+	GameManager.wood = 500
+	GameManager.food = 500
+	GameManager.gold = 200
+	GameManager.add_population_cap(10)
+
+	var panel := _find_command_panel()
+	var placer := get_tree().get_first_node_in_group("building_placer") as BuildingPlacer
+	var villager: Villager = VILLAGER_SCENE.instantiate() as Villager
+	villager.team = 0
+	villager.contribute_population = false
+	villager.position = PLAYER_TC_POS + Vector2(-70, 60)
+	units.add_child(villager)
+	await get_tree().physics_frame
+
+	# --- Build: Q → Dům placement ---
+	SelectionManager.select_building(null)
+	SelectionManager.select_single(villager)
+	if panel:
+		panel._refresh_context_ui()
+		panel._refresh_build_costs()
+	await get_tree().process_frame
+	if placer:
+		placer.cancel()
+	var build_handled := panel != null and panel.try_grid_hotkey(KEY_Q)
+	var house_label_ok := false
+	if panel:
+		var house_btn := panel.get_build_button("house")
+		house_label_ok = house_btn != null and house_btn.text.begins_with("[Q]")
+	var build_ok := (
+		build_handled
+		and placer != null
+		and placer.placing_type == "house"
+		and house_label_ok
+	)
+	if placer:
+		placer.cancel()
+
+	# --- Train: barracks Q → Zbrojnoš ---
+	var barracks: Barracks = BARRACKS_SCENE.instantiate() as Barracks
+	barracks.team = 0
+	barracks.is_complete = true
+	barracks.build_progress = 1.0
+	barracks.hp = barracks.max_hp
+	barracks.position = PLAYER_TC_POS + Vector2(150, 40)
+	barracks.spawn_parent = units
+	units.add_child(barracks)
+	barracks._show_final_visual()
+	await get_tree().physics_frame
+	SelectionManager.clear_selection()
+	SelectionManager.select_building(barracks)
+	if panel:
+		panel._refresh_context_ui()
+		panel._annotate_production_hotkeys()
+	await get_tree().process_frame
+	var food_before := GameManager.food
+	var train_handled := panel != null and panel.try_grid_hotkey(KEY_Q)
+	var queue_ok := train_handled and barracks.queue.size() >= 1
+	var soldier_label_ok := false
+	if panel:
+		var sol_btn := panel.get_train_soldier_button()
+		soldier_label_ok = sol_btn != null and sol_btn.visible and sol_btn.text.begins_with("[Q]")
+	var train_ok := queue_ok and soldier_label_ok and GameManager.food < food_before
+
+	# --- Tech: blacksmith Q → Kovářství ---
+	var smith: Blacksmith = preload("res://scenes/buildings/Blacksmith.tscn").instantiate() as Blacksmith
+	smith.team = 0
+	smith.is_complete = true
+	smith.build_progress = 1.0
+	smith.hp = smith.max_hp
+	smith.position = PLAYER_TC_POS + Vector2(220, 90)
+	units.add_child(smith)
+	smith._show_final_visual()
+	await get_tree().physics_frame
+	SelectionManager.select_building(smith)
+	if panel:
+		panel._refresh_context_ui()
+		panel._refresh_tech_buttons()
+		panel._annotate_production_hotkeys()
+	await get_tree().process_frame
+	# Prefer an unresearched blacksmith tech (earlier suite may already own forging/mail).
+	var tech_id := TechData.FORGING
+	var tech_key := KEY_Q
+	if GameManager.has_tech(0, TechData.FORGING):
+		if not GameManager.has_tech(0, TechData.CHAIN_MAIL):
+			tech_id = TechData.CHAIN_MAIL
+			tech_key = KEY_W
+		elif not GameManager.has_tech(0, TechData.FLETCHING):
+			tech_id = TechData.FLETCHING
+			tech_key = KEY_E
+	if panel:
+		panel._refresh_tech_buttons()
+		panel._annotate_production_hotkeys()
+	await get_tree().process_frame
+	var tech_label_ok := false
+	if panel:
+		var tech_btn := panel.get_tech_button(tech_id)
+		var expect := "[%s]" % GridHotkeys.label_for_slot(GridHotkeys.slot_for_keycode(tech_key))
+		tech_label_ok = tech_btn != null and tech_btn.text.begins_with(expect)
+	var tech_handled := panel != null and panel.try_grid_hotkey(tech_key)
+	var tech_ok := (
+		tech_handled
+		and tech_label_ok
+		and smith.is_researching()
+		and smith.researching_tech == tech_id
+	)
+
+	# Slot map sanity: W = Pila (index 1; farm needs mill prereq).
+	SelectionManager.select_building(null)
+	SelectionManager.select_single(villager)
+	if panel:
+		panel._refresh_context_ui()
+	if placer:
+		placer.cancel()
+	var lumber_handled := panel != null and panel.try_grid_hotkey(KEY_W)
+	var lumber_ok := lumber_handled and placer != null and placer.placing_type == "lumber_camp"
+	if placer:
+		placer.cancel()
+
+	var all_ok := build_ok and train_ok and tech_ok and lumber_ok
+	print(
+		"[TEST] grid_hotkeys build=%s train=%s tech=%s lumber=%s"
+		% [build_ok, train_ok, tech_ok, lumber_ok]
+	)
+	if all_ok:
+		print("[TEST] PASS AoE grid hotkeys (build + train + tech)")
+	else:
+		print("[TEST] FAIL AoE grid hotkeys (build + train + tech)")
+
+	villager.queue_free()
+	barracks.queue_free()
+	smith.queue_free()
+	await get_tree().physics_frame
+
+
 func _find_shore_world_pos() -> Vector2:
 	for t in WaterNav.water_tiles.keys():
 		var wt: Vector2i = t
@@ -6561,6 +6702,43 @@ func _opposite_land_beside(ford_tile: Vector2i, from_land: Vector2i) -> Vector2i
 		if t != from_land and not WaterNav.is_aquatic(t):
 			return t
 	return from_land
+
+
+## T-43b: villager build bar with AoE grid hotkey labels ([Q] [W] …).
+func prepare_t43b_hotkeys_screenshot() -> void:
+	DisplayServer.window_set_size(Vector2i(1280, 720))
+	var debug := get_node_or_null("DebugPanel")
+	if debug:
+		debug.visible = false
+	GameManager.current_age = 2
+	GameManager.wood = 800
+	GameManager.food = 400
+	GameManager.gold = 200
+	var villager: Villager = null
+	for n in get_tree().get_nodes_in_group("villagers"):
+		if n is Villager and (n as Villager).team == 0:
+			villager = n as Villager
+			break
+	if villager == null:
+		villager = VILLAGER_SCENE.instantiate() as Villager
+		villager.team = 0
+		villager.contribute_population = false
+		villager.position = PLAYER_TC_POS + Vector2(60, 80)
+		units.add_child(villager)
+	SelectionManager.select_building(null)
+	SelectionManager.select_single(villager)
+	var panel := _find_command_panel()
+	if panel:
+		panel._refresh_context_ui()
+		panel._refresh_build_costs()
+		panel._annotate_production_hotkeys()
+	var cam := get_node_or_null("Camera2D") as RTSCamera
+	if cam:
+		cam.set_zoom_clamped(1.05)
+		cam.center_at(villager.global_position + Vector2(50, 30))
+	await get_tree().create_timer(0.65).timeout
+	await get_tree().process_frame
+	_save_shot("t43b_hotkeys.png", 1)
 
 
 ## T-39 screenshot: river + dock + boat at fish school + villager for scale.
