@@ -64,7 +64,19 @@ func _handle_hotkey(key: InputEventKey) -> bool:
 	if code == KEY_H:
 		SelectionManager.toggle_town_bell()
 		return true
+	# T-43b: AoE grid hotkeys for villager builds + building production/techs.
+	if GridHotkeys.is_grid_keycode(code):
+		var panel := _find_command_panel()
+		if panel != null and panel.try_grid_hotkey(code):
+			return true
 	return false
+
+
+func _find_command_panel() -> CommandPanel:
+	for node in get_tree().get_nodes_in_group("hud_command_panel"):
+		if node is CommandPanel:
+			return node as CommandPanel
+	return null
 
 
 func _draw() -> void:
