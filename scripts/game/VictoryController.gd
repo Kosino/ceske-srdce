@@ -8,7 +8,6 @@ var ended: bool = false
 var player_won: bool = false
 var _enemy_hall_down: bool = false
 var _player_hall_down: bool = false
-var _match_start_msec: int = 0
 var _overlay: CanvasLayer
 var _title_label: Label
 var _time_label: Label
@@ -18,7 +17,6 @@ var _end_panel: PanelContainer
 
 func _ready() -> void:
 	add_to_group("victory_controller")
-	_match_start_msec = Time.get_ticks_msec()
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	StatsTracker.reset()
 	call_deferred("_connect_halls")
@@ -71,7 +69,8 @@ func _no_units_in_group(group: String) -> bool:
 
 
 func match_elapsed_sec() -> float:
-	return float(Time.get_ticks_msec() - _match_start_msec) / 1000.0
+	## Shared pause-aware match clock (StatsTracker; T-48).
+	return StatsTracker.elapsed_sec()
 
 
 func force_check() -> void:
@@ -324,11 +323,13 @@ func _format_time(secs: float) -> String:
 
 
 func _on_again_pressed() -> void:
+	Engine.time_scale = 1.0
 	get_tree().paused = false
 	get_tree().change_scene_to_file("res://scenes/map/Map.tscn")
 
 
 func _on_menu_pressed() -> void:
+	Engine.time_scale = 1.0
 	get_tree().paused = false
 	get_tree().change_scene_to_file("res://scenes/ui/MainMenu.tscn")
 
@@ -342,7 +343,6 @@ func reset_for_test() -> void:
 	player_won = false
 	_enemy_hall_down = false
 	_player_hall_down = false
-	_match_start_msec = Time.get_ticks_msec()
 	StatsTracker.reset()
 	if get_tree():
 		get_tree().paused = false

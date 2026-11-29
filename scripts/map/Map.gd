@@ -93,6 +93,7 @@ func _ready() -> void:
 		await _run_market_trade_smoke()
 		await _run_ai_bell_smoke()
 		await _run_endgame_stats_smoke()
+		await _run_pause_speed_smoke()
 		print("[TEST] all headless smokes finished")
 		get_tree().quit(0)
 		return
@@ -174,6 +175,8 @@ func _ready() -> void:
 		await prepare_t46_ai_bell_screenshot()
 	elif not Engine.is_editor_hint() and OS.get_cmdline_user_args().has("--t47-shot"):
 		await prepare_t47_stats_screenshot()
+	elif not Engine.is_editor_hint() and OS.get_cmdline_user_args().has("--t48-shot"):
+		await prepare_t48_pause_screenshot()
 	else:
 		await _sample_windowed_fps()
 	NotificationManager.show_message("Start: Radnice + vesničané + zdroje. F3 debug. F9 fog.")
@@ -7103,6 +7106,134 @@ func _run_endgame_stats_smoke() -> void:
 		foe.queue_free()
 	StatsTracker.reset()
 	await get_tree().physics_frame
+
+
+## T-48: pause freezes movement; 2× speed ~doubles distance; match clock skips pause.
+func _run_pause_speed_smoke() -> void:
+	await get_tree().physics_frame
+	var pause := get_node_or_null("PauseController") as PauseController
+	if pause == null:
+		print("[TEST] FAIL pause/speed: no PauseController")
+		return
+	pause.reset_for_test()
+	StatsTracker.reset()
+	var victory := get_node_or_null("VictoryController") as VictoryController
+	if victory:
+		victory.set_process(false)
+
+	# --- Pause stops unit movement ---
+	var mover: Villager = VILLAGER_SCENE.instantiate() as Villager
+	mover.team = 0
+	mover.contribute_population = false
+	mover.position = PLAYER_TC_POS + Vector2(-200, 40)
+	units.add_child(mover)
+	await get_tree().physics_frame
+	var dest := mover.global_position + Vector2(400, 0)
+	mover.command_move(dest)
+	# Let navigation start.
+	for _i in 8:
+		await get_tree().physics_frame
+	var pos_before_pause := mover.global_position
+	pause.pause_game()
+	var overlay := pause.get_overlay()
+	var title_ok := false
+	if overlay:
+		var title := overlay.find_child("PauseTitle", true, false) as Label
+		title_ok = title != null and title.text == "Pauza"
+	# Wall-clock wait while paused — unit must not move.
+	await get_tree().create_timer(0.45, true, true, true).timeout
+	var pos_during_pause := mover.global_position
+	var moved_while_paused := pos_before_pause.distance_to(pos_during_pause)
+	var pause_freeze_ok := moved_while_paused < 2.0 and pause.is_user_paused() and title_ok
+	# Match clock must not advance during pause.
+	var t_pause_a := StatsTracker.elapsed_sec()
+	await get_tree().create_timer(0.35, true, true, true).timeout
+	var t_pause_b := StatsTracker.elapsed_sec()
+	var clock_freeze_ok := absf(t_pause_b - t_pause_a) < 0.05
+	pause.resume()
+	await get_tree().physics_frame
+
+	# --- Speed 2× ~doubles distance over same wall-clock window ---
+	pause.set_speed_index(0) # 1×
+	mover.global_position = PLAYER_TC_POS + Vector2(-200, 120)
+	mover.stop_movement()
+	await get_tree().physics_frame
+	mover.command_move(mover.global_position + Vector2(600, 0))
+	for _i in 6:
+		await get_tree().physics_frame
+	var start_1x := mover.global_position
+	await get_tree().create_timer(0.55, true, false, true).timeout
+	var dist_1x := start_1x.distance_to(mover.global_position)
+	mover.stop_movement()
+
+	pause.set_speed_index(2) # 2×
+	mover.global_position = PLAYER_TC_POS + Vector2(-200, 200)
+	await get_tree().physics_frame
+	mover.command_move(mover.global_position + Vector2(600, 0))
+	for _i in 6:
+		await get_tree().physics_frame
+	var start_2x := mover.global_position
+	await get_tree().create_timer(0.55, true, false, true).timeout
+	var dist_2x := start_2x.distance_to(mover.global_position)
+	# Expect ~2× (allow 1.4–2.8 for nav jitter / accel).
+	var speed_ok := dist_1x > 8.0 and dist_2x > dist_1x * 1.4 and dist_2x < dist_1x * 2.8
+	var default_1x_ok := is_equal_approx(PauseController.SPEEDS[0], 1.0)
+
+	pause.reset_for_test()
+	if is_instance_valid(mover):
+		mover.queue_free()
+	if victory:
+		victory.set_process(true)
+		victory.reset_for_test()
+	StatsTracker.reset()
+	await get_tree().physics_frame
+
+	var all_ok := pause_freeze_ok and clock_freeze_ok and speed_ok and default_1x_ok
+	print(
+		"[TEST] pause_speed freeze_move=%.2f title=%s clock_delta=%.3f dist_1x=%.1f dist_2x=%.1f default_1x=%s"
+		% [moved_while_paused, title_ok, t_pause_b - t_pause_a, dist_1x, dist_2x, default_1x_ok]
+	)
+	if all_ok:
+		print("[TEST] PASS pause freezes units + match clock; 2× ~doubles travel")
+	else:
+		print(
+			"[TEST] FAIL pause/speed freeze=%s clock=%s speed=%s default=%s"
+			% [pause_freeze_ok, clock_freeze_ok, speed_ok, default_1x_ok]
+		)
+
+
+## T-48: pause overlay „Pauza“ with Pokračovat / Hlavní menu + speed button.
+func prepare_t48_pause_screenshot() -> void:
+	DisplayServer.window_set_size(Vector2i(1280, 720))
+	var debug := get_node_or_null("DebugPanel")
+	if debug:
+		debug.visible = false
+	var fog := _ensure_fog_of_war()
+	if fog:
+		fog.fog_enabled = false
+	var ai := get_node_or_null("SimpleEnemyAI") as SimpleEnemyAI
+	if ai:
+		ai.set_process(false)
+	var victory := get_node_or_null("VictoryController") as VictoryController
+	if victory:
+		victory.set_process(false)
+	var pause := get_node_or_null("PauseController") as PauseController
+	if pause == null:
+		push_error("[SHOT] no PauseController")
+		get_tree().quit(1)
+		return
+	pause.reset_for_test()
+	pause.set_speed_index(0)
+	var cam := get_node_or_null("Camera2D") as RTSCamera
+	if cam:
+		cam.set_zoom_clamped(1.1)
+		cam.center_at(PLAYER_TC_POS)
+	await get_tree().create_timer(0.35).timeout
+	pause.pause_game()
+	# Capture while paused — process_always + ignore_pause.
+	await get_tree().create_timer(0.4, true, true, true).timeout
+	await get_tree().process_frame
+	_save_shot("t48_pause.png", 0)
 
 
 ## T-47: victory overlay with Statistiky panel open (player / AI columns).

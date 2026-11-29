@@ -42,3 +42,5 @@
 - Sounds ✅
 - Balance via AI vs AI headless sim (`--sim` → `docs/balance/report.md`) ✅
 - Windows export ✅
+- End-of-game stats (T-47, AoE II-like) ✅ merged `4f4f047` (#59)
+- Pause + game speed (T-48, Esc/P + 1×/1.5×/2×) ✅

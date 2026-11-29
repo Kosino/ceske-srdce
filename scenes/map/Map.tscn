@@ -1,4 +1,4 @@
-[gd_scene load_steps=14 format=3]
+[gd_scene load_steps=15 format=3]
 
 [ext_resource type="Script" path="res://scripts/map/Map.gd" id="1_map"]
 [ext_resource type="Script" path="res://scripts/camera/RTSCamera.gd" id="2_camera"]
@@ -13,6 +13,7 @@
 [ext_resource type="Script" path="res://scripts/ui/Minimap.gd" id="11_mini"]
 [ext_resource type="Script" path="res://scripts/ui/MinimapDraw.gd" id="12_mdraw"]
 [ext_resource type="Script" path="res://scripts/ui/IdleVillagerButton.gd" id="13_idle"]
+[ext_resource type="Script" path="res://scripts/game/PauseController.gd" id="14_pause"]
 
 [sub_resource type="NavigationPolygon" id="NavigationPolygon_map"]
 vertices = PackedVector2Array(0, 0, 3000, 0, 3000, 3000, 0, 3000)
@@ -40,6 +41,9 @@ script = ExtResource("6_ai")
 [node name="VictoryController" type="Node" parent="."]
 script = ExtResource("7_victory")
 
+[node name="PauseController" type="Node" parent="."]
+script = ExtResource("14_pause")
+
 [node name="Camera2D" type="Camera2D" parent="."]
 position = Vector2(900, 700)
 script = ExtResource("2_camera")
@@ -54,7 +58,7 @@ anchors_preset = 10
 anchor_right = 1.0
 offset_left = 8.0
 offset_top = 8.0
-offset_right = -8.0
+offset_right = -140.0
 offset_bottom = 40.0
 grow_horizontal = 2
 script = ExtResource("9_res")
