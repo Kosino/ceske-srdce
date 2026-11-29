@@ -90,6 +90,7 @@ func _ready() -> void:
 		await _run_dock_fishing_smoke()
 		await _run_water_blocks_land_smoke()
 		await _run_grid_hotkeys_smoke()
+		await _run_market_trade_smoke()
 		print("[TEST] all headless smokes finished")
 		get_tree().quit(0)
 		return
@@ -165,6 +166,8 @@ func _ready() -> void:
 		await prepare_dock_screenshot()
 	elif not Engine.is_editor_hint() and OS.get_cmdline_user_args().has("--t43b-shot"):
 		await prepare_t43b_hotkeys_screenshot()
+	elif not Engine.is_editor_hint() and OS.get_cmdline_user_args().has("--t45-shot"):
+		await prepare_t45_market_screenshot()
 	else:
 		await _sample_windowed_fps()
 	NotificationManager.show_message("Start: Radnice + vesničané + zdroje. F3 debug. F9 fog.")
@@ -4088,13 +4091,21 @@ func _run_age34_monk_smoke() -> void:
 		convert_ok = foe.team == 0 and foe.is_in_group("player_units")
 	print("[TEST] monk_convert team=%d ok=%s" % [foe.team, convert_ok])
 
-	# Market trade wood→gold.
+	# Market trade wood→gold (start price 100 → +70 gold after 30% fee).
+	GameManager.reset_market_prices()
 	GameManager.wood = 200
 	GameManager.gold = 50
 	var trade_ok: bool = false
 	if market:
-		trade_ok = market.trade_wood_for_gold(100) and GameManager.wood == 100 and GameManager.gold == 120
-	print("[TEST] market_trade wood=%d gold=%d ok=%s" % [GameManager.wood, GameManager.gold, trade_ok])
+		trade_ok = (
+			market.trade_wood_for_gold(100)
+			and GameManager.wood == 100
+			and GameManager.gold == 120
+			and GameManager.get_market_price(0, "wood") == 95
+		)
+	print("[TEST] market_trade wood=%d gold=%d price=%d ok=%s" % [
+		GameManager.wood, GameManager.gold, GameManager.get_market_price(0, "wood"), trade_ok
+	])
 
 	# University techs (same research system as Blacksmith).
 	GameManager.wood = 800
@@ -6753,6 +6764,73 @@ func _run_grid_hotkeys_smoke() -> void:
 	await get_tree().physics_frame
 
 
+## T-45: market buy/sell prices, 30% fee, refuse sell without stock.
+func _run_market_trade_smoke() -> void:
+	GameManager.reset_market_prices()
+	GameManager.food = 0
+	GameManager.wood = 200
+	GameManager.stone = 0
+	GameManager.gold = 250
+	var market: Market = preload("res://scenes/buildings/Market.tscn").instantiate() as Market
+	market.team = 0
+	market.is_complete = true
+	market.build_progress = 1.0
+	market.hp = market.max_hp
+	market.position = PLAYER_TC_POS + Vector2(180, 40)
+	units.add_child(market)
+	await get_tree().physics_frame
+
+	var p0 := GameManager.get_market_price(0, "wood")
+	var sell1 := market.trade_sell("wood")
+	var fee_ok := (
+		sell1
+		and GameManager.wood == 100
+		and GameManager.gold == 250 + GameManager.market_sell_gold(p0)
+		and GameManager.get_market_price(0, "wood") == p0 - 5
+	)
+	var p1 := GameManager.get_market_price(0, "wood")
+	var buy1 := market.trade_buy("wood")
+	var rise_ok := (
+		buy1
+		and GameManager.wood == 200
+		and GameManager.gold == 250 + GameManager.market_sell_gold(p0) - p1
+		and GameManager.get_market_price(0, "wood") == p1 + 5
+	)
+	# After buy wood=200: sell twice → 0, then refuse when stock < 100.
+	var sold_a := market.trade_sell("wood")
+	var sold_b := market.trade_sell("wood")
+	var wood_before := GameManager.wood
+	var gold_before := GameManager.gold
+	var price_before := GameManager.get_market_price(0, "wood")
+	var refused := not market.trade_sell("wood")
+	var no_stock_ok := (
+		sold_a
+		and sold_b
+		and wood_before == 0
+		and refused
+		and GameManager.wood == wood_before
+		and GameManager.gold == gold_before
+		and GameManager.get_market_price(0, "wood") == price_before
+	)
+	# Food buy raises food price; stone sell refuses at 0 stock.
+	var food_p0 := GameManager.get_market_price(0, "food")
+	var food_buy := market.trade_buy("food")
+	var food_ok := food_buy and GameManager.food == 100 and GameManager.get_market_price(0, "food") == food_p0 + 5
+	var stone_refused := not market.trade_sell("stone")
+	var all_ok := fee_ok and rise_ok and no_stock_ok and food_ok and stone_refused
+	print(
+		"[TEST] market_trade_full fee=%s rise=%s no_stock=%s food=%s stone_refuse=%s"
+		% [fee_ok, rise_ok, no_stock_ok, food_ok, stone_refused]
+	)
+	if all_ok:
+		print("[TEST] PASS market trade (prices / fee / stock)")
+	else:
+		print("[TEST] FAIL market trade (prices / fee / stock)")
+	market.queue_free()
+	GameManager.reset_market_prices()
+	await get_tree().physics_frame
+
+
 func _find_shore_world_pos() -> Vector2:
 	for t in WaterNav.water_tiles.keys():
 		var wt: Vector2i = t
@@ -6808,6 +6886,48 @@ func _opposite_land_beside(ford_tile: Vector2i, from_land: Vector2i) -> Vector2i
 		if t != from_land and not WaterNav.is_aquatic(t):
 			return t
 	return from_land
+
+
+## T-45: Market selected — Buy/Sell ×3 command buttons with live prices.
+func prepare_t45_market_screenshot() -> void:
+	DisplayServer.window_set_size(Vector2i(1280, 720))
+	var debug := get_node_or_null("DebugPanel")
+	if debug:
+		debug.visible = false
+	var fog := _ensure_fog_of_war()
+	if fog:
+		fog.fog_enabled = false
+	GameManager.reset_market_prices()
+	GameManager.current_age = 3
+	GameManager.food = 250
+	GameManager.wood = 300
+	GameManager.stone = 0 ## leave 0 so Prodat kámen stays disabled
+	GameManager.gold = 400
+	GameManager.resources_changed.emit()
+	var origin := PLAYER_TC_POS + Vector2(40, 60)
+	var market: Market = preload("res://scenes/buildings/Market.tscn").instantiate() as Market
+	market.team = 0
+	market.is_complete = true
+	market.build_progress = 1.0
+	market.hp = market.max_hp
+	market.position = origin
+	units.add_child(market)
+	market._show_final_visual()
+	await get_tree().create_timer(0.25).timeout
+	SelectionManager.clear_selection()
+	SelectionManager.select_building(market)
+	var panel := _find_command_panel()
+	if panel:
+		panel._refresh_context_ui()
+		panel._refresh_market_buttons()
+		panel._annotate_production_hotkeys()
+	var cam := get_node_or_null("Camera2D") as RTSCamera
+	if cam:
+		cam.set_zoom_clamped(1.15)
+		cam.center_at(origin + Vector2(10, 20))
+	await get_tree().create_timer(0.65).timeout
+	await get_tree().process_frame
+	_save_shot("t45_market.png", 0)
 
 
 ## T-43b: villager build bar with AoE grid hotkey labels ([Q] [W] …).

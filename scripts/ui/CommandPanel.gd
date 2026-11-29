@@ -41,7 +41,7 @@ var _cavalry_buttons: Dictionary = {} # unit_id -> Button
 var _siege_buttons: Dictionary = {} # unit_id -> Button
 var _unique_button: Button
 var _monk_button: Button
-var _market_button: Button
+var _market_buttons: Dictionary = {} # "buy_wood" / "sell_food" → Button
 var _farm_reseed_button: Button
 var _fishing_boat_button: Button
 var _ungarrison_button: Button
@@ -148,6 +148,7 @@ func _process(delta: float) -> void:
 	_refresh_build_costs()
 	_refresh_all_tech_buttons()
 	_refresh_farm_reseed_button()
+	_refresh_market_buttons()
 	_annotate_production_hotkeys()
 	# Keep SelectionInfo research timer fresh while research building selected.
 	var sel := SelectionManager.selected_building
@@ -331,6 +332,8 @@ func _refresh_context_ui() -> void:
 	_ensure_market_row()
 	if _market_row:
 		_market_row.visible = is_market
+	if is_market:
+		_refresh_market_buttons()
 	var is_farm := has_building and b is Farm and (b as Farm).is_complete
 	_ensure_farm_reseed_row()
 	if _farm_reseed_row:
@@ -906,26 +909,88 @@ func _ensure_market_row() -> void:
 		return
 	if command_vbox.has_node("MarketRow"):
 		_market_row = command_vbox.get_node_or_null("MarketRow") as HBoxContainer
-		_market_button = _market_row.get_node_or_null("TradeWood") as Button if _market_row else null
+		_market_buttons.clear()
+		if _market_row:
+			for child in _market_row.get_children():
+				if child is Button:
+					_market_buttons[child.name] = child as Button
 		return
 	_market_row = HBoxContainer.new()
 	_market_row.name = "MarketRow"
 	_market_row.visible = false
 	command_vbox.add_child(_market_row)
-	_market_button = Button.new()
-	_market_button.name = "TradeWood"
-	_market_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_market_button.text = "Prodej dřeva\n100 D → Zlato"
-	_market_button.pressed.connect(_on_market_trade_pressed)
-	_market_row.add_child(_market_button)
+	_market_buttons.clear()
+	# Buy ×3 then Sell ×3 — left→right maps to T-43b grid slots QWERTY/A.
+	for action in ["buy", "sell"]:
+		for res in GameManager.MARKET_RESOURCES:
+			var key := "%s_%s" % [action, res]
+			var btn := Button.new()
+			btn.name = key
+			btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			btn.clip_text = false
+			btn.add_theme_font_size_override("font_size", 11)
+			btn.custom_minimum_size = Vector2(72, 44)
+			btn.pressed.connect(_on_market_trade_pressed.bind(action, res))
+			_market_row.add_child(btn)
+			_market_buttons[key] = btn
+	_refresh_market_buttons()
 
 
-func _on_market_trade_pressed() -> void:
+func _market_res_short(resource: String) -> String:
+	match resource:
+		"food":
+			return "J"
+		"wood":
+			return "D"
+		"stone":
+			return "K"
+		_:
+			return resource
+
+
+func _market_res_cz(resource: String) -> String:
+	match resource:
+		"food":
+			return "jídlo"
+		"wood":
+			return "dřevo"
+		"stone":
+			return "kámen"
+		_:
+			return resource
+
+
+func _refresh_market_buttons(_a = null, _b = null) -> void:
+	if _market_row == null or not _market_row.visible:
+		return
+	var team := 0
+	for res in GameManager.MARKET_RESOURCES:
+		var price := GameManager.get_market_price(team, res)
+		var gain := GameManager.market_sell_gold(price)
+		var short := _market_res_short(res)
+		var cz := _market_res_cz(res)
+		var buy_btn: Button = _market_buttons.get("buy_%s" % res) as Button
+		if buy_btn:
+			buy_btn.text = "Koupit %s\n%d Z → 100 %s" % [cz, price, short]
+			buy_btn.disabled = not GameManager.can_market_buy(team, res)
+			buy_btn.tooltip_text = "Koupit 100 %s za %d zlata" % [cz, price]
+		var sell_btn: Button = _market_buttons.get("sell_%s" % res) as Button
+		if sell_btn:
+			sell_btn.text = "Prodat %s\n100 %s → %d Z" % [cz, short, gain]
+			sell_btn.disabled = not GameManager.can_market_sell(team, res)
+			sell_btn.tooltip_text = "Prodat 100 %s za %d zlata (poplat. 30 %%)" % [cz, gain]
+
+
+func _on_market_trade_pressed(action: String, resource: String) -> void:
 	var mkt := SelectionManager.selected_building as Market
 	if mkt == null:
 		NotificationManager.show_message("Vyber Tržiště.")
 		return
-	mkt.trade_wood_for_gold(100)
+	if action == "buy":
+		mkt.trade_buy(resource)
+	else:
+		mkt.trade_sell(resource)
+	_refresh_market_buttons()
 
 
 func _ensure_farm_reseed_row() -> void:
@@ -1237,8 +1302,16 @@ func _production_hotkey_entries() -> Array:
 		entries.append({"btn": _unique_button, "run": Callable(self, "_on_unique_train_pressed")})
 	if _monk_row != null and _monk_row.visible and _monk_button != null and _monk_button.visible:
 		entries.append({"btn": _monk_button, "run": Callable(self, "_on_monk_train_pressed")})
-	if _market_row != null and _market_row.visible and _market_button != null and _market_button.visible:
-		entries.append({"btn": _market_button, "run": Callable(self, "_on_market_trade_pressed")})
+	if _market_row != null and _market_row.visible:
+		for action in ["buy", "sell"]:
+			for res in GameManager.MARKET_RESOURCES:
+				var key := "%s_%s" % [action, res]
+				var btn: Button = _market_buttons.get(key) as Button
+				if btn != null and btn.visible:
+					entries.append({
+						"btn": btn,
+						"run": Callable(self, "_on_market_trade_pressed").bind(action, res),
+					})
 	if _farm_reseed_row != null and _farm_reseed_row.visible and _farm_reseed_button != null and _farm_reseed_button.visible:
 		entries.append({"btn": _farm_reseed_button, "run": Callable(self, "_on_farm_reseed_pressed")})
 	if _dock_row != null and _dock_row.visible and _fishing_boat_button != null and _fishing_boat_button.visible:
