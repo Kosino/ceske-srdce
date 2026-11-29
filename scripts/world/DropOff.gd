@@ -111,12 +111,26 @@ func garrison_summary() -> String:
 
 
 func toggle_town_bell() -> void:
+	## Player UI / hotkey only — AI uses ai_ring_town_bell / ai_return_from_bell (T-46).
 	if team != 0:
 		return
 	if bell_active:
 		_bell_return_to_work()
 	else:
 		_bell_call_villagers()
+
+
+## T-46: AI town bell (Standard/Hard). Same garrison path as player H.
+func ai_ring_town_bell() -> void:
+	if bell_active:
+		return
+	_bell_call_villagers()
+
+
+func ai_return_from_bell() -> void:
+	if not bell_active:
+		return
+	_bell_return_to_work()
 
 
 func _bell_call_villagers() -> void:
@@ -141,8 +155,9 @@ func _bell_call_villagers() -> void:
 		called += 1
 	bell_active = true
 	bell_changed.emit(true)
-	NotificationManager.show_message("Zvonek: vesničané se ukrývají (%d)." % called)
-	print("[BELL] call villagers=%d" % called)
+	if team == 0:
+		NotificationManager.show_message("Zvonek: vesničané se ukrývají (%d)." % called)
+	print("[BELL] team=%d call villagers=%d" % [team, called])
 
 
 func _bell_return_to_work() -> void:
@@ -173,8 +188,9 @@ func _bell_return_to_work() -> void:
 	_bell_snapshots.clear()
 	bell_active = false
 	bell_changed.emit(false)
-	NotificationManager.show_message("Zvonek: zpět k práci (%d)." % restored)
-	print("[BELL] return villagers=%d" % restored)
+	if team == 0:
+		NotificationManager.show_message("Zvonek: zpět k práci (%d)." % restored)
+	print("[BELL] team=%d return villagers=%d" % [team, restored])
 
 
 func _nearest_garrison_host_for(unit: Unit) -> Node:
