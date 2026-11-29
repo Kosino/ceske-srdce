@@ -29,8 +29,30 @@ var current_age: int:
 var player_civ: String = CivData.DEFAULT_PLAYER
 var enemy_civ: String = CivData.DEFAULT_ENEMY
 
+## AI difficulty (main menu). Default Standard — existing smokes / BalanceSim unchanged.
+const DIFF_EASY := "easy"
+const DIFF_STANDARD := "standard"
+const DIFF_HARD := "hard"
+const DIFFICULTIES := [DIFF_EASY, DIFF_STANDARD, DIFF_HARD]
+var ai_difficulty: String = DIFF_STANDARD
+
 ## Per-team researched tech ids (once per game / team).
 var _researched: Dictionary = {0: {}, 1: {}}
+
+
+func set_ai_difficulty(diff: String) -> void:
+	if diff in DIFFICULTIES:
+		ai_difficulty = diff
+	else:
+		ai_difficulty = DIFF_STANDARD
+
+
+func is_easy() -> bool:
+	return ai_difficulty == DIFF_EASY
+
+
+func is_hard() -> bool:
+	return ai_difficulty == DIFF_HARD
 
 
 func civ_for_team(team: int) -> String:

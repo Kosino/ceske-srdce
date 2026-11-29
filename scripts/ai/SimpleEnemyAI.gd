@@ -10,7 +10,11 @@ const WAVE_MIN_UNITS := 2
 const WAVE_INTERVAL_SEC := 22.0 ## BalanceSim cadence
 const WAVE_INTERVAL_STANDARD := 240.0 ## ~4 min between waves
 const WAVE_FIRST_MIN_SEC := 360.0 ## first Standard wave not before minute 6
+const WAVE_FIRST_MIN_EASY := 480.0 ## Easy: first wave later (~8 min)
+const WAVE_FIRST_MIN_HARD := 240.0 ## Hard: first wave earlier (~4 min)
 const WAVE_FIRST_MIN_STANDARD := 6 ## Standard first wave ≥ this many units
+const WAVE_FIRST_MIN_EASY_UNITS := 3 ## Easy: smaller first wave
+const WAVE_FIRST_MIN_HARD_UNITS := 8 ## Hard: first wave ≥8
 const EARLY_ARMY_SCREEN := 2 ## tiny screen while booming villagers
 const WAVE_RETREAT_LOSS := 0.60
 const THINK_INTERVAL := 0.45
@@ -21,6 +25,8 @@ const START_STONE := 750
 const TARGET_VILLAGERS := 10
 const TARGET_VILLAGERS_BOOM := 14
 const TARGET_VILLAGERS_STANDARD := 20
+const TARGET_VILLAGERS_EASY := 12 ## Easy: slower eco
+const TARGET_VILLAGERS_HARD := 28 ## Hard: +vills
 const TC_POP_BONUS := 5
 const HOUSE_POP_BONUS := 5
 const POP_HEADROOM := 2
@@ -31,7 +37,12 @@ const WALLS_PER_THINK := 2 ## AoE feel: never spam foundations
 const MAX_UNFINISHED_FORTIFICATIONS := 2 ## wall + tower scaffolds in flight
 const FOUNDATION_STALE_SEC := 60.0 ## cancel/refund if untouched this long
 const ECO_READY_VILLS := 12 ## boom to 12, then fill wave ≥6
+const ECO_READY_VILLS_EASY := 8
+const ECO_READY_VILLS_HARD := 14
 const AGE_UP_MIN_VILLS := 8 ## don't burn 500 food before eco is online
+const AGE_UP_MIN_VILLS_EASY := 10 ## Easy: slower Age 2
+const AGE_UP_MIN_VILLS_HARD := 5 ## Hard: faster Age 2
+const AGE2_RESEARCH_MULT_HARD := 0.65 ## Hard: Age 1→2 research faster
 
 ## Counter pick from TechData.unit_role roles (AoE rock-paper-scissors on main).
 ## many archers → cavalry / swordsmen; many cavalry → spearmen.
@@ -227,17 +238,69 @@ func _wave_interval() -> float:
 	return WAVE_INTERVAL_STANDARD * timing_jitter
 
 
+func _difficulty() -> String:
+	if BalanceSim.active:
+		return GameManager.DIFF_STANDARD
+	return GameManager.ai_difficulty
+
+
+func _wave_first_min_sec() -> float:
+	match _difficulty():
+		GameManager.DIFF_EASY:
+			return WAVE_FIRST_MIN_EASY
+		GameManager.DIFF_HARD:
+			return WAVE_FIRST_MIN_HARD
+		_:
+			return WAVE_FIRST_MIN_SEC
+
+
+func _wave_base_units() -> int:
+	match _difficulty():
+		GameManager.DIFF_EASY:
+			return WAVE_FIRST_MIN_EASY_UNITS
+		GameManager.DIFF_HARD:
+			return WAVE_FIRST_MIN_HARD_UNITS
+		_:
+			return WAVE_FIRST_MIN_STANDARD
+
+
 func _wave_min_units() -> int:
 	if BalanceSim.active:
 		return WAVE_MIN_UNITS
-	## Standard: first wave ≥6; later waves grow with age.
+	## Difficulty base; later waves grow with age.
+	var base := _wave_base_units()
 	match age:
 		1, 2:
-			return WAVE_FIRST_MIN_STANDARD
+			return base
 		3:
-			return WAVE_FIRST_MIN_STANDARD + 2
+			return base + 2
 		_:
-			return WAVE_FIRST_MIN_STANDARD + 4
+			return base + 4
+
+
+func _eco_ready_vills() -> int:
+	match _difficulty():
+		GameManager.DIFF_EASY:
+			return ECO_READY_VILLS_EASY
+		GameManager.DIFF_HARD:
+			return ECO_READY_VILLS_HARD
+		_:
+			return ECO_READY_VILLS
+
+
+func _age_up_min_vills() -> int:
+	match _difficulty():
+		GameManager.DIFF_EASY:
+			return AGE_UP_MIN_VILLS_EASY
+		GameManager.DIFF_HARD:
+			return AGE_UP_MIN_VILLS_HARD
+		_:
+			return AGE_UP_MIN_VILLS
+
+
+func _wants_walls() -> bool:
+	## Easy: no walls/towers. Standard + Hard: T-42 perimeter + gate.
+	return _difficulty() != GameManager.DIFF_EASY
 
 
 func _bootstrap_base() -> void:
@@ -313,7 +376,7 @@ func _tick_wave(dt: float) -> void:
 	var can_wave := true
 	if BalanceSim.active:
 		can_wave = _sim_can_wave()
-	elif _sim_elapsed < WAVE_FIRST_MIN_SEC:
+	elif _sim_elapsed < _wave_first_min_sec():
 		can_wave = false
 	if not _wave_ready and can_wave and army.size() >= min_u:
 		_wave_ready = true
@@ -377,8 +440,13 @@ func _tick_economy() -> void:
 func _planned_stone_need() -> int:
 	var need := 0
 	var tower_target := 0
-	## Standard: don't pull stone gatherers until the first wave is out.
-	var std_defenses := not BalanceSim.active and age >= 2 and _waves_launched >= 1
+	## Standard/Hard: don't pull stone gatherers until the first wave is out. Easy: no walls.
+	var std_defenses := (
+		not BalanceSim.active
+		and _wants_walls()
+		and age >= 2
+		and _waves_launched >= 1
+	)
 	if std_defenses:
 		tower_target = STANDARD_TOWER_TARGET
 	elif BalanceSim.active and strategy == BalanceSim.STRAT_RUSH and age >= 2:
@@ -418,8 +486,8 @@ func _try_age_up() -> void:
 		return
 	if age >= _target_age():
 		return
-	## Standard: bank eco before the 500-food age click so wave/stone still fit in 10 min.
-	if not BalanceSim.active and age == 1 and _count_villagers() < AGE_UP_MIN_VILLS:
+	## Bank eco before the 500-food age click (threshold scales with difficulty).
+	if not BalanceSim.active and age == 1 and _count_villagers() < _age_up_min_vills():
 		return
 	if _count_age_buildings(age) < AgeData.BUILDINGS_REQUIRED_TO_ADVANCE:
 		return
@@ -431,7 +499,11 @@ func _try_age_up() -> void:
 		return
 	_spend(cost)
 	age_researching = true
-	age_research_remaining = float(def.get("time", 130.0)) * timing_jitter
+	var research_t := float(def.get("time", 130.0)) * timing_jitter
+	## Hard: faster Age 1→2.
+	if not BalanceSim.active and age == 1 and _difficulty() == GameManager.DIFF_HARD:
+		research_t *= AGE2_RESEARCH_MULT_HARD
+	age_research_remaining = research_t
 	print("[AI] team=%d strat=%s age research → %d (%.0fs)" % [
 		team, strategy, age + 1, age_research_remaining
 	])
@@ -532,9 +604,11 @@ func _need_house() -> bool:
 func _farm_target() -> int:
 	if BalanceSim.active:
 		return 0 if strategy == BalanceSim.STRAT_RUSH else mini(2 + age, 4)
-	## Standard: after mill, keep ≥4 farms so food eco doesn't starve.
 	if _count_own_complete("mill") < 1:
 		return 0
+	## Easy: target 2 farms. Standard/Hard: ≥4 so food eco doesn't starve.
+	if _difficulty() == GameManager.DIFF_EASY:
+		return 2
 	return clampi(maxi(4, 2 + (age - 1) * 2), 4, 8)
 
 
@@ -590,10 +664,10 @@ func _try_place_next_building() -> void:
 	if age >= 2 and _count_own_buildings("house") < 2 and wood >= 25:
 		_try_place_building("house", _house_preferred_pos(_count_own_buildings("house")))
 		return
-	## Towers near base (Standard + BalanceSim rush) — spend stone instead of hoarding.
-	## Standard: after first wave so builders/wood stay on eco→army fill.
+	## Towers near base (Standard/Hard + BalanceSim rush) — spend stone instead of hoarding.
+	## After first wave so builders/wood stay on eco→army fill. Easy: no fortifications.
 	var want_towers := false
-	if not BalanceSim.active and age >= 2 and _waves_launched >= 1:
+	if not BalanceSim.active and _wants_walls() and age >= 2 and _waves_launched >= 1:
 		want_towers = true
 	elif BalanceSim.active and strategy == BalanceSim.STRAT_RUSH and age >= 2:
 		want_towers = true
@@ -628,9 +702,12 @@ func _try_place_next_building() -> void:
 			return
 
 
-## Standard: perimeter stone walls + west palisade closed by 1 gate (TC→enemy axis).
+## Standard/Hard: perimeter stone walls + west palisade closed by 1 gate (TC→enemy axis).
+## Easy: no walls.
 func _try_place_stone_defenses() -> void:
 	if BalanceSim.active or age < 2 or _units_parent == null:
+		return
+	if not _wants_walls():
 		return
 	## After first wave — walls must not starve army training / food eco.
 	if _waves_launched < 1:
@@ -639,7 +716,7 @@ func _try_place_stone_defenses() -> void:
 	if _count_own_buildings("watch_tower") < STANDARD_TOWER_TARGET:
 		return
 	## After early eco is online so stone spend doesn't fight villager boom.
-	if _count_villagers() < AGE_UP_MIN_VILLS:
+	if _count_villagers() < _age_up_min_vills():
 		return
 	## Gate first so the west close leaves a pass for own team.
 	_try_place_perimeter_gate()
@@ -1729,7 +1806,7 @@ func _assign_builders() -> void:
 		not BalanceSim.active
 		and food < 100
 		and _own_military().size() < _wave_min_units()
-		and _count_villagers() >= ECO_READY_VILLS
+		and _count_villagers() >= _eco_ready_vills()
 	):
 		return
 	var bgroup := "player_buildings" if team == 0 else "enemy_buildings"
@@ -1803,7 +1880,13 @@ func _gold_reserve_for_age() -> int:
 
 func _villager_cap() -> int:
 	if not BalanceSim.active:
-		return TARGET_VILLAGERS_STANDARD
+		match _difficulty():
+			GameManager.DIFF_EASY:
+				return TARGET_VILLAGERS_EASY
+			GameManager.DIFF_HARD:
+				return TARGET_VILLAGERS_HARD
+			_:
+				return TARGET_VILLAGERS_STANDARD
 	var cap := TARGET_VILLAGERS if age >= 2 else 6
 	if strategy == BalanceSim.STRAT_BOOM:
 		cap = TARGET_VILLAGERS_BOOM
@@ -1827,17 +1910,18 @@ func _try_train_villagers() -> void:
 	## Boom/FC: hold villagers until castle-age click is banked.
 	if BalanceSim.active and strategy != BalanceSim.STRAT_RUSH and age == 2 and food < 850:
 		return
-	## Standard: once eco-ready, leave ALL food for first-wave army (no villager drip).
+	## Once eco-ready, leave ALL food for first-wave army (no villager drip).
+	var eco_ready := _eco_ready_vills()
 	if (
 		not BalanceSim.active
 		and _waves_launched < 1
-		and _count_villagers() >= ECO_READY_VILLS
+		and _count_villagers() >= eco_ready
 		and _own_military().size() < _wave_min_units()
 	):
 		return
-	## Standard: prioritize eco to 12 vills — don't bank age food yet.
+	## Prioritize eco to ready threshold — don't bank age food yet.
 	var food_gate := _food_reserve_for_age()
-	if not BalanceSim.active and _count_villagers() < ECO_READY_VILLS:
+	if not BalanceSim.active and _count_villagers() < eco_ready:
 		food_gate = 0
 	if food - food_gate < 50:
 		return
@@ -1848,8 +1932,8 @@ func _try_train_villagers() -> void:
 
 
 func _standard_army_cap() -> int:
-	## Tiny screen until 12 vills; then fill to wave size (≥6).
-	if _count_villagers() < ECO_READY_VILLS:
+	## Tiny screen until eco-ready; then fill to wave size.
+	if _count_villagers() < _eco_ready_vills():
 		return EARLY_ARMY_SCREEN
 	return _wave_min_units()
 
@@ -2382,9 +2466,10 @@ func has_launched_wave() -> bool:
 
 func print_ai_summary() -> void:
 	print(
-		"[AI] summary team=%d age=%d villagers=%d farms=%d waves=%d first_wave=%d army=%d food=%d wood=%d gold=%d stone=%d towers=%d walls=%d elapsed=%.0fs retreating=%s"
+		"[AI] summary team=%d diff=%s age=%d villagers=%d farms=%d waves=%d first_wave=%d army=%d food=%d wood=%d gold=%d stone=%d towers=%d walls=%d elapsed=%.0fs retreating=%s"
 		% [
 			team,
+			_difficulty(),
 			age,
 			_count_villagers(),
 			_count_farms(),
@@ -2401,6 +2486,13 @@ func print_ai_summary() -> void:
 			str(_retreating),
 		]
 	)
+
+
+## Smoke helper: difficulty-scaled farm cap (ignores mill unlock).
+func difficulty_farm_cap() -> int:
+	if _difficulty() == GameManager.DIFF_EASY:
+		return 2
+	return 4
 
 
 func standard_smoke_ok() -> bool:
