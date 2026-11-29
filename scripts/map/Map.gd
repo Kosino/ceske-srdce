@@ -59,6 +59,7 @@ func _ready() -> void:
 		await _run_age_ui_sync_smoke()
 		await _run_civ_bonus_smoke()
 		await _run_formation_smoke()
+		await _run_ai_difficulty_smoke()
 		await _run_ai_economy_smoke()
 		await _run_hud_layout_smoke()
 		await _run_victory_smoke()
@@ -3488,11 +3489,116 @@ func _run_defeat_smoke() -> void:
 
 
 ## T-30/T-31 Standard AI: accelerated ~10 in-game minutes → eco + stone spend + wave≥6 + counters.
+func _run_ai_difficulty_smoke() -> void:
+	## Parametric only — do not advance AI sim (would pollute Standard economy / wall smokes).
+	var ai := get_node_or_null("SimpleEnemyAI") as SimpleEnemyAI
+	if ai == null:
+		print("[TEST] FAIL ai_difficulty: no SimpleEnemyAI")
+		return
+	var prev := GameManager.ai_difficulty
+	var was_proc := ai.is_processing()
+	ai.set_process(false)
+	## Each difficulty "starts": GameManager accepts it and AI helpers re-read live.
+	GameManager.set_ai_difficulty(GameManager.DIFF_STANDARD)
+	var std_vills := ai._villager_cap()
+	var std_wave_t := ai._wave_first_min_sec()
+	var std_wave_n := ai._wave_base_units()
+	var std_farms := ai.difficulty_farm_cap()
+	var std_walls := ai._wants_walls()
+	var std_age_min := ai._age_up_min_vills()
+	var std_started := (
+		ai._bootstrapped
+		and GameManager.ai_difficulty == GameManager.DIFF_STANDARD
+		and ai._difficulty() == GameManager.DIFF_STANDARD
+	)
+	GameManager.set_ai_difficulty(GameManager.DIFF_EASY)
+	var easy_vills := ai._villager_cap()
+	var easy_wave_t := ai._wave_first_min_sec()
+	var easy_wave_n := ai._wave_base_units()
+	var easy_farms := ai.difficulty_farm_cap()
+	var easy_walls := ai._wants_walls()
+	var easy_age_min := ai._age_up_min_vills()
+	var easy_started := (
+		ai._bootstrapped
+		and GameManager.ai_difficulty == GameManager.DIFF_EASY
+		and ai._difficulty() == GameManager.DIFF_EASY
+		and easy_vills == SimpleEnemyAI.TARGET_VILLAGERS_EASY
+	)
+	GameManager.set_ai_difficulty(GameManager.DIFF_HARD)
+	var hard_vills := ai._villager_cap()
+	var hard_wave_t := ai._wave_first_min_sec()
+	var hard_wave_n := ai._wave_base_units()
+	var hard_farms := ai.difficulty_farm_cap()
+	var hard_walls := ai._wants_walls()
+	var hard_age_min := ai._age_up_min_vills()
+	var hard_age_mult := SimpleEnemyAI.AGE2_RESEARCH_MULT_HARD
+	var hard_started := (
+		ai._bootstrapped
+		and GameManager.ai_difficulty == GameManager.DIFF_HARD
+		and ai._difficulty() == GameManager.DIFF_HARD
+		and hard_vills == SimpleEnemyAI.TARGET_VILLAGERS_HARD
+		and hard_wave_n >= 8
+	)
+	## Restore Standard before the long economy smoke.
+	GameManager.set_ai_difficulty(GameManager.DIFF_STANDARD)
+	ai.set_process(was_proc)
+	var easy_ok := (
+		easy_vills < std_vills
+		and easy_farms == 2
+		and easy_wave_t > std_wave_t
+		and easy_wave_n < std_wave_n
+		and not easy_walls
+		and easy_age_min > std_age_min
+		and easy_started
+	)
+	var hard_ok := (
+		hard_vills > std_vills
+		and hard_farms >= 4
+		and hard_wave_t < std_wave_t
+		and hard_wave_n >= 8
+		and hard_walls
+		and hard_age_min < std_age_min
+		and hard_age_mult < 1.0
+		and hard_started
+	)
+	var std_ok := (
+		std_vills == SimpleEnemyAI.TARGET_VILLAGERS_STANDARD
+		and std_farms == 4
+		and is_equal_approx(std_wave_t, SimpleEnemyAI.WAVE_FIRST_MIN_SEC)
+		and std_wave_n == SimpleEnemyAI.WAVE_FIRST_MIN_STANDARD
+		and std_walls
+		and std_age_min == SimpleEnemyAI.AGE_UP_MIN_VILLS
+		and std_started
+		and GameManager.ai_difficulty == GameManager.DIFF_STANDARD
+	)
+	print(
+		"[TEST] ai_difficulty easy vills=%d farms=%d wave_t=%.0f wave_n=%d walls=%s age_min=%d started=%s"
+		% [easy_vills, easy_farms, easy_wave_t, easy_wave_n, easy_walls, easy_age_min, easy_started]
+	)
+	print(
+		"[TEST] ai_difficulty standard vills=%d farms=%d wave_t=%.0f wave_n=%d walls=%s age_min=%d started=%s"
+		% [std_vills, std_farms, std_wave_t, std_wave_n, std_walls, std_age_min, std_started]
+	)
+	print(
+		"[TEST] ai_difficulty hard vills=%d farms=%d wave_t=%.0f wave_n=%d walls=%s age_min=%d age2_mult=%.2f started=%s"
+		% [hard_vills, hard_farms, hard_wave_t, hard_wave_n, hard_walls, hard_age_min, hard_age_mult, hard_started]
+	)
+	if easy_ok and hard_ok and std_ok:
+		print("[TEST] PASS AI difficulty tiers differ (vills/waves/walls)")
+	else:
+		print(
+			"[TEST] FAIL AI difficulty tiers differ (vills/waves/walls) easy=%s hard=%s std=%s prev=%s"
+			% [easy_ok, hard_ok, std_ok, prev]
+		)
+
+
 func _run_ai_economy_smoke() -> void:
 	var ai := get_node_or_null("SimpleEnemyAI") as SimpleEnemyAI
 	if ai == null:
 		print("[TEST] FAIL ai_economy: no SimpleEnemyAI")
 		return
+	## Economy smoke always runs under Standard (menu + difficulty smoke restore it).
+	GameManager.set_ai_difficulty(GameManager.DIFF_STANDARD)
 	## Keep victory from pausing the tree when a wave hits the player TC mid-smoke.
 	var victory := get_node_or_null("VictoryController") as VictoryController
 	if victory:
