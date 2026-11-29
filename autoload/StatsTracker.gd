@@ -7,7 +7,7 @@ extends Node
 ##   tech     = (age−1)×100 + research_count×20
 ##   total    = military + economy + tech
 
-var _match_start_msec: int = 0
+var _elapsed_sec: float = 0.0
 var _teams: Dictionary = {}
 var _signals_wired: bool = false
 
@@ -17,8 +17,14 @@ func _ready() -> void:
 	_wire_signals()
 
 
+func _process(delta: float) -> void:
+	# Autoload inherits pause → stops while get_tree().paused (T-48).
+	# Delta already respects Engine.time_scale.
+	_elapsed_sec += delta
+
+
 func reset() -> void:
-	_match_start_msec = Time.get_ticks_msec()
+	_elapsed_sec = 0.0
 	_teams = {
 		0: _empty_bag(),
 		1: _empty_bag(),
@@ -58,7 +64,8 @@ func _wire_signals() -> void:
 
 
 func elapsed_sec() -> float:
-	return float(Time.get_ticks_msec() - _match_start_msec) / 1000.0
+	## Match clock: advances with game speed, freezes while paused (T-48).
+	return _elapsed_sec
 
 
 func bag(team: int) -> Dictionary:

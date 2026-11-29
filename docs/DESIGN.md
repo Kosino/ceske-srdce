@@ -126,6 +126,12 @@ Po Vítězství/Porážce tlačítko **Statistiky** → panel Hráč / AI:
   - technologické = (věk−1)×100 + výzkumy×20
   - celkem = vojenské + ekonomické + technologické
 
+### Pauza a rychlost hry (T-48, AoE II-like)
+
+- **Pauza:** `Esc` / `P` → `get_tree().paused`; overlay **Pauza** s **Pokračovat** / **Hlavní menu**
+- **Rychlost:** `Engine.time_scale` 1× / 1.5× / 2× (výchozí **1×**); horní tlačítko + klávesy `+` / `−`
+- Čas zápasu (victory overlay + `StatsTracker.elapsed_sec` / časy věků) **neběží během pauzy**
+
 ## Balance – prototyp (schváleno 2026-11-17)
 
 Měřítko: 1 dlaždice = 40 px. Vesničan nese 10 jednotek suroviny. Start: 200 J, 200 D, 100 Z, 0 K.
