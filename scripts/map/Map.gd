@@ -92,6 +92,7 @@ func _ready() -> void:
 		await _run_grid_hotkeys_smoke()
 		await _run_market_trade_smoke()
 		await _run_ai_bell_smoke()
+		await _run_endgame_stats_smoke()
 		print("[TEST] all headless smokes finished")
 		get_tree().quit(0)
 		return
@@ -171,6 +172,8 @@ func _ready() -> void:
 		await prepare_t45_market_screenshot()
 	elif not Engine.is_editor_hint() and OS.get_cmdline_user_args().has("--t46-shot"):
 		await prepare_t46_ai_bell_screenshot()
+	elif not Engine.is_editor_hint() and OS.get_cmdline_user_args().has("--t47-shot"):
+		await prepare_t47_stats_screenshot()
 	else:
 		await _sample_windowed_fps()
 	NotificationManager.show_message("Start: Radnice + vesničané + zdroje. F3 debug. F9 fog.")
@@ -6981,6 +6984,208 @@ func _run_ai_bell_smoke() -> void:
 	ai._reset_bell_state()
 	ai.set_process(was_proc)
 	await get_tree().physics_frame
+
+
+## T-47: end-of-game stats — simulated battle counters > 0 and match both sides.
+func _run_endgame_stats_smoke() -> void:
+	await get_tree().physics_frame
+	StatsTracker.reset()
+	var p: Soldier = SOLDIER_SCENE.instantiate() as Soldier
+	p.team = 0
+	p.contribute_population = false
+	p.position = PLAYER_TC_POS + Vector2(80, 40)
+	units.add_child(p)
+	var e: Soldier = SOLDIER_SCENE.instantiate() as Soldier
+	e.team = 1
+	e.contribute_population = false
+	e.position = PLAYER_TC_POS + Vector2(140, 40)
+	units.add_child(e)
+	await get_tree().physics_frame
+
+	var trained_p := int(StatsTracker.bag(0)["units_trained"])
+	var trained_e := int(StatsTracker.bag(1)["units_trained"])
+	# Kill enemy → player killed++, enemy lost++
+	e.take_damage(e.max_hp + 50.0)
+	await get_tree().physics_frame
+	# Kill player → enemy killed++, player lost++
+	p.take_damage(p.max_hp + 50.0)
+	await get_tree().physics_frame
+
+	var bp := StatsTracker.bag(0)
+	var be := StatsTracker.bag(1)
+	var killed_match := int(bp["units_killed"]) == int(be["units_lost"]) and int(be["units_killed"]) == int(bp["units_lost"])
+	var counters_ok := (
+		trained_p > 0
+		and trained_e > 0
+		and int(bp["units_killed"]) > 0
+		and int(be["units_killed"]) > 0
+		and int(bp["units_lost"]) > 0
+		and int(be["units_lost"]) > 0
+		and killed_match
+	)
+	# Light economy / tech / convert / market poke so panel fields are exercised.
+	StatsTracker.record_gathered(0, "food", 40)
+	StatsTracker.record_gathered(1, "wood", 30)
+	StatsTracker.record_market_trade(0)
+	StatsTracker.note_age(0, 2)
+	StatsTracker.note_age(1, 2)
+	StatsTracker.note_research(0)
+	var monk: Monk = preload("res://scenes/units/Monk.tscn").instantiate() as Monk
+	monk.team = 0
+	monk.contribute_population = false
+	monk.position = PLAYER_TC_POS + Vector2(60, 80)
+	units.add_child(monk)
+	var foe: Soldier = SOLDIER_SCENE.instantiate() as Soldier
+	foe.team = 1
+	foe.contribute_population = false
+	foe.position = PLAYER_TC_POS + Vector2(100, 80)
+	units.add_child(foe)
+	await get_tree().physics_frame
+	monk.assign_convert(foe)
+	monk._convert_progress = Monk.CONVERT_TIME
+	monk._finish_convert()
+	var convert_ok := int(StatsTracker.bag(0)["units_converted"]) > 0 and foe.team == 0
+	var score_ok := StatsTracker.total_score(0) == (
+		StatsTracker.military_score(0) + StatsTracker.economy_score(0) + StatsTracker.tech_score(0)
+	)
+
+	# Overlay: Statistiky button present after victory.
+	var victory := get_node_or_null("VictoryController") as VictoryController
+	var overlay_ok := false
+	if victory:
+		victory.reset_for_test()
+		# Restore some trained counts wiped by reset — re-seed for panel screenshot path.
+		StatsTracker.record_gathered(0, "gold", 10)
+		StatsTracker.note_age(0, 2)
+		for n in get_tree().get_nodes_in_group("enemy_units"):
+			if is_instance_valid(n):
+				n.queue_free()
+		await get_tree().physics_frame
+		var enemy_hall := get_tree().get_first_node_in_group("enemy_town_hall") as DropOff
+		if enemy_hall:
+			enemy_hall.take_damage(enemy_hall.max_hp + 10.0)
+		await get_tree().physics_frame
+		victory.force_check()
+		var overlay := victory.get_overlay()
+		var stats_btn: Button = null
+		if overlay:
+			stats_btn = overlay.find_child("StatsButton", true, false) as Button
+		if stats_btn:
+			victory.show_stats_panel()
+			var panel := overlay.find_child("StatsPanel", true, false)
+			overlay_ok = panel != null and (panel as Control).visible
+		victory.reset_for_test()
+
+	var all_ok := counters_ok and convert_ok and score_ok and overlay_ok
+	print(
+		"[TEST] endgame_stats trained=%d/%d killed_p=%d lost_e=%d match=%s convert=%s score=%s overlay=%s"
+		% [
+			trained_p,
+			trained_e,
+			int(bp["units_killed"]),
+			int(be["units_lost"]),
+			killed_match,
+			convert_ok,
+			score_ok,
+			overlay_ok,
+		]
+	)
+	if all_ok:
+		print("[TEST] PASS end-of-game stats (battle counters match + panel)")
+	else:
+		print(
+			"[TEST] FAIL end-of-game stats counters=%s convert=%s score=%s overlay=%s"
+			% [counters_ok, convert_ok, score_ok, overlay_ok]
+		)
+	if is_instance_valid(monk):
+		monk.queue_free()
+	if is_instance_valid(foe):
+		foe.queue_free()
+	StatsTracker.reset()
+	await get_tree().physics_frame
+
+
+## T-47: victory overlay with Statistiky panel open (player / AI columns).
+func prepare_t47_stats_screenshot() -> void:
+	DisplayServer.window_set_size(Vector2i(1280, 720))
+	var debug := get_node_or_null("DebugPanel")
+	if debug:
+		debug.visible = false
+	var ai := get_node_or_null("SimpleEnemyAI") as SimpleEnemyAI
+	if ai:
+		ai.set_process(false)
+	StatsTracker.reset()
+	# Seed visible non-zero stats for both columns (incl. score section).
+	StatsTracker.record_gathered(0, "food", 250)
+	StatsTracker.record_gathered(0, "wood", 180)
+	StatsTracker.record_gathered(0, "gold", 90)
+	StatsTracker.record_gathered(0, "stone", 40)
+	StatsTracker.record_gathered(1, "food", 200)
+	StatsTracker.record_gathered(1, "wood", 220)
+	StatsTracker.record_gathered(1, "gold", 70)
+	StatsTracker.record_gathered(1, "stone", 55)
+	StatsTracker.record_market_trade(0)
+	StatsTracker.record_market_trade(0)
+	StatsTracker.note_age(0, 2)
+	StatsTracker.note_age(1, 2)
+	StatsTracker.note_research(0)
+	StatsTracker.note_research(0)
+	StatsTracker.note_research(1)
+	# Villagers for max_villagers peak (then free — keep panel uncluttered).
+	var shot_vills: Array = []
+	for i in 3:
+		var v: Villager = VILLAGER_SCENE.instantiate() as Villager
+		v.team = 0
+		v.contribute_population = false
+		v.position = PLAYER_TC_POS + Vector2(40.0 + float(i) * 14.0, -30.0)
+		units.add_child(v)
+		shot_vills.append(v)
+	for i in 2:
+		var ev: Villager = VILLAGER_SCENE.instantiate() as Villager
+		ev.team = 1
+		ev.contribute_population = false
+		ev.position = PLAYER_TC_POS + Vector2(200.0 + float(i) * 14.0, -20.0)
+		units.add_child(ev)
+		shot_vills.append(ev)
+	var p: Soldier = SOLDIER_SCENE.instantiate() as Soldier
+	p.team = 0
+	p.contribute_population = false
+	p.position = PLAYER_TC_POS + Vector2(90, 50)
+	units.add_child(p)
+	var e: Soldier = SOLDIER_SCENE.instantiate() as Soldier
+	e.team = 1
+	e.contribute_population = false
+	e.position = PLAYER_TC_POS + Vector2(150, 50)
+	units.add_child(e)
+	await get_tree().physics_frame
+	e.take_damage(e.max_hp + 20.0)
+	await get_tree().physics_frame
+	for v in shot_vills:
+		if v != null and is_instance_valid(v):
+			v.queue_free()
+	var victory := get_node_or_null("VictoryController") as VictoryController
+	await get_tree().create_timer(0.3).timeout
+	for n in get_tree().get_nodes_in_group("enemy_units"):
+		if is_instance_valid(n):
+			n.queue_free()
+	await get_tree().physics_frame
+	var enemy_hall := get_tree().get_first_node_in_group("enemy_town_hall") as DropOff
+	if enemy_hall:
+		enemy_hall.take_damage(enemy_hall.max_hp + 10.0)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	if victory:
+		victory.force_check()
+		victory.show_stats_panel()
+		# Scroll so Skóre rows are visible in the 1280×720 shot.
+		var scroll := victory.get_overlay().find_child("StatsScroll", true, false) as ScrollContainer
+		if scroll:
+			await get_tree().process_frame
+			scroll.scroll_vertical = 180
+	get_tree().paused = false
+	await get_tree().create_timer(0.45, true, false, true).timeout
+	await get_tree().process_frame
+	_save_shot("t47_stats.png", 0)
 
 
 ## T-46: AI TC under attack — town bell garrison + home defender.

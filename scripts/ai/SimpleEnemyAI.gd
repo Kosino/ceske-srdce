@@ -564,6 +564,7 @@ func _complete_age_research() -> void:
 		wood += 450 ## university + siege workshop + a few rams
 	if GameManager.current_age < age:
 		GameManager.current_age = age
+	StatsTracker.note_age(team, age)
 	BalanceSim.record_age_reached(team, age)
 	print("[AI] team=%d strat=%s reached age %d" % [team, strategy, age])
 

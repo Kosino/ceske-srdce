@@ -13,6 +13,7 @@ SelectionManager="*res://autoload/SelectionManager.gd"
 NotificationManager="*res://autoload/NotificationManager.gd"
 BalanceSim="*res://autoload/BalanceSim.gd"
 AudioManager="*res://autoload/AudioManager.gd"
+StatsTracker="*res://autoload/StatsTracker.gd"
 
 [audio]
 

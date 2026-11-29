@@ -145,6 +145,7 @@ func _go_to_dock() -> void:
 
 func _deposit() -> void:
 	if carried_amount > 0:
+		StatsTracker.record_gathered(team, "food", carried_amount)
 		if team == 0:
 			GameManager.add_resource("food", carried_amount)
 			print("[FISH] deposited food +%d (food=%d)" % [carried_amount, GameManager.food])

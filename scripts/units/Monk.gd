@@ -178,6 +178,7 @@ func _finish_convert() -> void:
 	u.queue_redraw()
 	if u.has_method("_apply_team_visual"):
 		u.call("_apply_team_visual")
+	StatsTracker.record_converted(team, u)
 	print("[MONK] converted %s team %d -> %d" % [u.name, old_team, u.team])
 	NotificationManager.show_message("Konverze úspěšná.")
 	_clear_orders()

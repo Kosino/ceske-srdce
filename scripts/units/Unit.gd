@@ -260,6 +260,7 @@ func _register_team_groups() -> void:
 			GameManager.change_population(1)
 	else:
 		add_to_group("enemy_units")
+	StatsTracker.record_unit_trained(self)
 	if BalanceSim.active and unit_id != "" and unit_id != "villager":
 		BalanceSim.record_unit_trained(team, unit_id)
 
@@ -646,6 +647,7 @@ func die() -> void:
 		if g:
 			g.garrisoned.erase(self)
 	died.emit(self)
+	StatsTracker.record_unit_died(self)
 	if team == 0:
 		GameManager.change_population(-1)
 	SelectionManager.notify_unit_removed(self)
