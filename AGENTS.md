@@ -11,6 +11,7 @@ Godot **4.7** RTS (GDScript). Main scene: `res://scenes/ui/MainMenu.tscn`.
 | `NotificationManager` | `res://autoload/NotificationManager.gd` |
 | `BalanceSim` | `res://autoload/BalanceSim.gd` (no-op unless `--sim` / `--sim-smoke`) |
 | `AudioManager` | `res://autoload/AudioManager.gd` (SFX/Music buses; silent under headless/`--sim`) |
+| `StatsTracker` | `res://autoload/StatsTracker.gd` (end-of-match AoE II-like stats) |
 
 ## Headless commands
 

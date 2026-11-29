@@ -475,6 +475,7 @@ func _go_to_dropoff() -> void:
 
 func _deposit() -> void:
 	if carried_amount > 0 and carried_type != "":
+		StatsTracker.record_gathered(team, carried_type, carried_amount)
 		var ai := _ai_for_team()
 		if ai:
 			ai.add_resource(carried_type, carried_amount)

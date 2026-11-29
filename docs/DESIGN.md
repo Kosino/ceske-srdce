@@ -114,6 +114,18 @@ Nepřítel = **Husité**. Vlastní stockpile (ne GameManager hráče). Bootstrap
 ## Core loop
 Resources → Stavění → Produkce jednotek → Combat → Postup věků
 
+### Statistiky na konci hry (T-47, AoE II-like)
+
+Po Vítězství/Porážce tlačítko **Statistiky** → panel Hráč / AI:
+- **Vojsko:** vycvičeno, zabito, ztraceno, konvertováno
+- **Ekonomika:** nasbíráno J/D/Z/K, max. vesničanů, obchody trhu
+- **Technologie:** aktuální věk + čas dosažení věku 2/3/4 (`mm:ss`), počet výzkumů (kovárna/univerzita)
+- **Skóre** (autoload `StatsTracker`):
+  - vojenské = zabito×20 + konvertováno×25
+  - ekonomické = (součet nasbíraného)÷10 + max. vesničanů×10 + obchody×5
+  - technologické = (věk−1)×100 + výzkumy×20
+  - celkem = vojenské + ekonomické + technologické
+
 ## Balance – prototyp (schváleno 2026-11-17)
 
 Měřítko: 1 dlaždice = 40 px. Vesničan nese 10 jednotek suroviny. Start: 200 J, 200 D, 100 Z, 0 K.

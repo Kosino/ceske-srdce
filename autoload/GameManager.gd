@@ -286,6 +286,7 @@ func market_buy(team: int, resource: String) -> bool:
 		return false
 	add_resource(resource, MARKET_LOT)
 	_bump_market_price(team, resource, MARKET_PRICE_STEP)
+	StatsTracker.record_market_trade(team)
 	return true
 
 
@@ -301,6 +302,7 @@ func market_sell(team: int, resource: String) -> bool:
 		return false
 	add_resource("gold", gain)
 	_bump_market_price(team, resource, -MARKET_PRICE_STEP)
+	StatsTracker.record_market_trade(team)
 	return true
 
 
@@ -309,6 +311,7 @@ func note_market_sell(team: int, resource: String) -> void:
 	if resource not in MARKET_RESOURCES:
 		return
 	_bump_market_price(team, resource, -MARKET_PRICE_STEP)
+	StatsTracker.record_market_trade(team)
 
 
 func can_add_population(n: int) -> bool:
